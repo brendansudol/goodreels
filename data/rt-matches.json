@@ -277,5 +277,84 @@
     "offerProduct": "918002",
     "minutes": 144,
     "evidence": "https://assets.ctfassets.net/22n7d68fswlw/57dFtDz0tiomage2uMQOyI/c7c0319b3e85da1aeef9033f2af2487b/bpm_presskit.pdf"
+  },
+  "tm1096862": {
+    "imdbId": "tt4554690",
+    "listingPath": "/us/movie/the-automat",
+    "rtPath": "/m/the_automat",
+    "rtYear": 2021,
+    "rtMinutes": 119,
+    "offerProduct": "2028447",
+    "evidence": "https://athome.fandango.com/content/browse/details/The-Automat/2028447"
+  },
+  "tm1269076": {
+    "imdbId": "tt15658626",
+    "listingPath": "/us/movie/here-for-blood",
+    "rtPath": "/m/here_for_blood",
+    "rtYear": 2022,
+    "rtMinutes": 120,
+    "offerProduct": "2829675",
+    "evidence": "https://athome.fandango.com/content/browse/details/Here-For-Blood/2829675"
+  },
+  "tm1128558": {
+    "imdbId": "tt10148150",
+    "listingPath": "/us/movie/in-the-court-of-the-crimson-king-king-crimson-at-50",
+    "rtPath": "/m/in_the_court_of_the_crimson_king_king_crimson_at_50",
+    "rtYear": 2023,
+    "rtMinutes": 86,
+    "offerProduct": "tvs.sbd.9001:1713930133",
+    "evidence": "https://itunes.apple.com/lookup?id=1713930133&country=us"
+  },
+  "tm1067580": {
+    "imdbId": "tt7116882",
+    "listingPath": "/us/movie/clean-slate-2022",
+    "rtPath": "/m/clean_slate_2021",
+    "rtYear": 2021,
+    "rtMinutes": 96,
+    "offerProduct": "tvs.sbd.9001:1655790016",
+    "evidence": "https://itunes.apple.com/lookup?id=1655790016&country=us"
+  },
+  "tm1251092": {
+    "imdbId": "tt21837726",
+    "listingPath": "/us/movie/the-redeem-team",
+    "rtPath": "/m/the_redeem_team",
+    "rtYear": 2022,
+    "offerProduct": "netflix:81452996",
+    "evidence": "https://www.netflix.com/title/81452996"
+  },
+  "tm1119338": {
+    "imdbId": "tt20417166",
+    "listingPath": "/us/movie/a-tree-of-life",
+    "rtPath": "/m/a_tree_of_life",
+    "rtYear": 2021,
+    "rtMinutes": 80,
+    "offerProduct": "hbo:d3bd4f85-a914-4d5f-a499-ae5e5e688f87",
+    "evidence": "https://press.wbd.com/na/media-release/hbo-0/tree-life-pittsburgh-synagogue-shooting/hbo-original-documentary-tree-life-pittsburgh-synagogue-shooting-debuts-october-26"
+  },
+  "tm1255341": {
+    "imdbId": "tt14871116",
+    "listingPath": "/us/movie/mamas-boy-2022",
+    "rtPath": "/m/mamas_boy_2022",
+    "rtYear": 2022,
+    "offerProduct": "hbo:5d95e8c6-9447-43ac-951b-57088edf5179",
+    "evidence": "https://press.wbd.com/us/property/mamas-boy"
+  },
+  "tm1239630": {
+    "imdbId": "tt16977750",
+    "listingPath": "/us/movie/sidney",
+    "rtPath": "/m/sidney_2022",
+    "rtYear": 2022,
+    "rtMinutes": 107,
+    "offerProduct": "apple:umc.cmc.3bz66deer36yb164foftii9pe",
+    "evidence": "https://tv.apple.com/us/movie/sidney/umc.cmc.3bz66deer36yb164foftii9pe"
+  },
+  "tm1120689": {
+    "imdbId": "tt13840624",
+    "listingPath": "/us/movie/waterman",
+    "rtPath": "/m/waterman_2022",
+    "rtYear": 2021,
+    "rtMinutes": 93,
+    "offerProduct": "amzn1.dv.gti.00a07401-c1ae-4aca-afc9-dc355f4082c8",
+    "evidence": "https://www.classification.gov.au/titles/waterman"
   }
 }

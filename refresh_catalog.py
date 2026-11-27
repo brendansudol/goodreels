@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from audience_catalog import identities, rated_movies, read_json
-from review_counts import add_review_counts, missing_qualifying_count, DEFAULT_LIMIT
+from review_counts import add_review_counts, missing_qualifying_count, ScorecardsPaused, DEFAULT_LIMIT
 from count_archive import apply_archives, load_archives
 
 ROOT = Path(__file__).resolve().parent
@@ -69,8 +69,9 @@ def graphql(query, variables):
 
 
 def fetch_page(score_range=(81, 100), packages=None, after="", size=100, genre_filter=None):
-    filters = {"packages": packages or PACKAGES, "monetizationTypes": ["FLATRATE", "RENT", "BUY"], "objectTypes": ["MOVIE"],
-               "tomatoMeter": {"min": score_range[0], "max": score_range[1]}}
+    filters = {"packages": packages or PACKAGES, "monetizationTypes": ["FLATRATE", "RENT", "BUY"], "objectTypes": ["MOVIE"]}
+    if score_range is not None:
+        filters["tomatoMeter"] = {"min": score_range[0], "max": score_range[1]}
     if genre_filter:
         filters.update(genre_filter)
     return graphql(QUERY, {"filter": filters, "first": size, "after": after, **OFFER_VARIABLES})["popularTitles"]
@@ -95,14 +96,14 @@ def store_offers(offers):
     return result
 
 
-def movie(node, audience=None):
+def movie(node, audience=None, *, allow_unrated=False):
     content = node["content"]
     score = content["scoring"]["tomatoMeter"]
     score = score if isinstance(score, int) and 0 <= score <= 100 else None
     if score is None and audience:
         score = audience.get("score")
     rt = audience or {}
-    if max(score or 0, rt.get("score") or 0, rt.get("audience") or 0) <= 80:
+    if not allow_unrated and max(score or 0, rt.get("score") or 0, rt.get("audience") or 0) <= 80:
         return None
     urls = {o["package"]["shortName"]: o["standardWebURL"] for o in node["offers"]}
     streams = {}
@@ -137,6 +138,22 @@ def movie(node, audience=None):
     return item
 
 
+def listing_nodes(first, scores, packages, filters):
+    page, cursors = first, set()
+    while True:
+        for edge in page["edges"]:
+            yield edge["node"]
+        info = page["pageInfo"]
+        if not info["hasNextPage"]:
+            return
+        cursor = info["endCursor"]
+        if not page["edges"] or not cursor or cursor in cursors:
+            raise ValueError("The source stopped advancing through the catalog. Try the refresh again.")
+        cursors.add(cursor)
+        time.sleep(0.15)
+        page = fetch_page(scores, packages, cursor, genre_filter=filters)
+
+
 def collect(scores, catalog, packages=PACKAGES, genre_filter=None):
     # Keep pages inside the source's result window without requiring a release year.
     first = fetch_page(scores, packages, genre_filter=genre_filter)
@@ -155,26 +172,70 @@ def collect(scores, catalog, packages=PACKAGES, genre_filter=None):
         collect(scores, catalog, packages[:mid], genre_filter)
         collect(scores, catalog, packages[mid:], genre_filter)
         return
-    page, cursors, ids = first, set(), set()
-    while True:
-        for edge in page["edges"]:
-            node = edge["node"]
-            ids.add(node["id"])
-            item = movie(node)
-            if item:
-                catalog[item["id"]] = item
-        info = page["pageInfo"]
-        if not info["hasNextPage"]:
-            break
-        cursor = info["endCursor"]
-        if not page["edges"] or not cursor or cursor in cursors:
-            raise ValueError("The source stopped advancing through the catalog. Try the refresh again.")
-        cursors.add(cursor)
-        time.sleep(0.15)
-        page = fetch_page(scores, packages, cursor, genre_filter=genre_filter)
+    ids = set()
+    for node in listing_nodes(first, scores, packages, genre_filter):
+        ids.add(node["id"])
+        item = movie(node)
+        if item:
+            catalog[item["id"]] = item
     if len(ids) < count:
         raise ValueError(f"Incomplete page results for scores {scores}: {len(ids)} of {count}.")
     print(f"Scores {scores[0]}–{scores[1]}: {len(ids)} source titles", flush=True)
+
+
+def year_listings(year):
+    """Read offered movies without a score condition. Split large years before the source paging cap."""
+    scope = {"releaseYear": {"min": year, "max": year}}
+    listings = {}
+
+    def include(page, filters, packages=PACKAGES):
+        for node in listing_nodes(page, None, packages, filters):
+            listings[node["id"]] = node
+
+    first = fetch_page(None, genre_filter=scope)
+    expected = first["totalCount"]
+    if expected <= PAGE_WINDOW:
+        include(first, scope)
+    else:
+        # Individual runtimes can be absent. Keep the unfiltered first page
+        # and check the union against the unfiltered total before reporting it.
+        listings.update((e["node"]["id"], e["node"]) for e in first["edges"])
+        starts = (0, 61, 81, 90, 95, 100, 110, 120, 200)
+        for i, start in enumerate(starts):
+            duration = {"min": start}
+            if i + 1 < len(starts):
+                duration["max"] = starts[i + 1] - 1
+            filters = {**scope, "runtime": duration}
+            include(fetch_page(None, genre_filter=filters), filters)
+        # Missing runtimes may fall outside every bucket. Check provider lists
+        # too if the first pass yielded fewer unique IDs than the annual total.
+        if len(listings) < expected:
+            for code in PACKAGES:
+                include(fetch_page(None, [code], genre_filter=scope), scope, [code])
+                if len(listings) >= expected:
+                    break
+    print(f"Score-independent discovery: checked {len(listings):,} of {expected:,} "
+          f"JustWatch listings for {year}.", flush=True)
+    return listings.values()
+
+
+def add_year_discoveries(catalog, nodes, id_map, previous, limit, cache_path=None, path_index=None):
+    """Admit an independently discovered listing only after an edition-checked RT scorecard."""
+    candidates = {}
+    for node in nodes:
+        if node["id"] in catalog:
+            continue
+        item = movie(node, allow_unrated=True)
+        if item:
+            candidates[item["id"]] = item
+    notice = add_review_counts(candidates, id_map, previous, limit, cache_path=cache_path, path_index=path_index)
+    added = 0
+    for item in candidates.values():
+        card = item.get("rtScorecard", {})
+        if max(card.get("score") or 0, card.get("audience") or 0) > 80:
+            catalog[item["id"]] = item
+            added += 1
+    print(f"{notice} Added {added:,} scorecard-confirmed movies from the year check.", flush=True)
 
 
 def batches(values, size):
@@ -293,11 +354,12 @@ def save(catalog, snapshot=None):
     print(f"Saved {len(catalog):,} movies to {target.name}", flush=True)
 
 
-def refresh(scores_only, scorecard_limit):
+def refresh(scores_only, scorecard_limit, discovery_year=None):
     catalog = {}
     snapshot = previous_snapshot()
     previous = snapshot.get("movies", [])
     id_map = identities()
+    discovery_limit = 0 if scores_only else scorecard_limit // 4
     if scores_only:
         if not previous:
             raise ValueError("A catalog is required for a scores-only refresh.")
@@ -308,9 +370,19 @@ def refresh(scores_only, scorecard_limit):
             audience = pool.submit(rated_movies, id_map)
             collect((81, 100), catalog)
             add_audience(catalog, audience.result(), previous)
+        if discovery_year is None:
+            # Revisit each of the twelve most recent release years every twelve weeks.
+            now = datetime.now(timezone.utc).date()
+            discovery_year = now.year - ((now.toordinal() // 7) % 12)
         archives = load_archives()
     apply_archives(catalog, previous, *archives)
-    notice = add_review_counts(catalog, id_map, previous, scorecard_limit)
+    try:
+        notice = add_review_counts(catalog, id_map, previous, scorecard_limit - discovery_limit, raise_on_pause=True)
+    except ScorecardsPaused as error:
+        notice = str(error)
+    else:
+        if not scores_only:
+            add_year_discoveries(catalog, year_listings(discovery_year), id_map, previous, discovery_limit)
     apply_archives(catalog, previous, *archives)
     if not scores_only or list(catalog.values()) != previous:
         save(catalog, snapshot if scores_only else None)
@@ -324,14 +396,14 @@ def refresh(scores_only, scorecard_limit):
             print(summary, file=out)
 
 
-def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT):
+def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None):
     # The launcher and command line can refresh the same snapshot.
     with (ROOT / "data" / ".refresh.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("A Goodreels refresh is already running.")
-        refresh(scores_only, scorecard_limit)
+        refresh(scores_only, scorecard_limit, discovery_year)
 
 
 if __name__ == "__main__":
@@ -339,11 +411,15 @@ if __name__ == "__main__":
     parser.add_argument("--scores-only", action="store_true", help="Keep the catalog and US offers, and refresh RT scorecards.")
     parser.add_argument("--scorecard-limit", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help="Maximum film-page requests this pass (default %(default)s).")
+    parser.add_argument("--discovery-year", type=int, metavar="YYYY",
+                        help="Check this original release year for additional offered movies regardless of JustWatch score.")
     args = parser.parse_args()
+    if args.discovery_year is not None and (args.scores_only or not 1870 <= args.discovery_year <= datetime.now(timezone.utc).year):
+        parser.error("--discovery-year requires a full refresh and a release year from 1870 through the current year")
     if args.scorecard_limit < 0:
         parser.error("--scorecard-limit must be zero or greater")
     try:
-        main(args.scores_only, args.scorecard_limit)
+        main(args.scores_only, args.scorecard_limit, args.discovery_year)
     except HTTPError as error:
         sys.exit(f"Refresh failed for {error.url}: {error}. Your previous catalog is still available.")
     except (ValueError, OSError, KeyError, TypeError) as error:

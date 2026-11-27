@@ -28,6 +28,8 @@ The public shelf refreshes every Monday at 08:17 UTC. GitHub Actions checks U.S.
 
 The refresh prioritizes films that clear the score filters but still need review counts, including films in the 81–89% range. When both queues have work, four new checks alternate with one revisit of a previously checked page. Verified scorecards carry forward in the snapshot between runs.
 
+Each full refresh reserves one quarter of the scorecard budget for discovering missing films. It reads U.S. listings for one of the last twelve release years regardless of their JustWatch critic score. A new title needs a current supported offer and a verified Rotten Tomatoes score above 80% on at least one meter. The year rotates weekly. You can select another year with `python3 refresh_catalog.py --discovery-year 2022`. [2022 shelf comparison](https://bsudol.com/goodreels/docs/2022-coverage.html)
+
 The shelf starts with the snapshot in `data/catalog.js`. Open **Catalog info** to check the dates for scores and U.S. listings. The local server also offers refresh controls. These commands work from the project folder.
 
 ```sh

@@ -210,6 +210,77 @@ class Scores(unittest.TestCase):
         apply_archives({replacement["id"]:replacement},[old],{}, {})
         self.assertNotIn("archivedCounts",replacement)
 
+    def test_new_stale_identity_can_recover_in_the_same_pass(self):
+        movie = film(rtPath=None, directors=["Jane Doe"])
+        paths = {"/m/old_slug": movie["imdbId"]}
+        def scorecard(path):
+            if path == "/m/old_slug":
+                raise HTTPError(path, 404, "Not Found", {}, None)
+            return primary(director="Jane Doe")
+        with tempfile.TemporaryDirectory() as directory, patch.object(rt, "fetch_scorecard", side_effect=scorecard):
+            rt.add_review_counts({movie["id"]: movie}, paths, [], 2,
+                                 cache_path=Path(directory)/"pages", path_index={"example": ["/m/example"]})
+            self.assertEqual(movie["rtPath"], "/m/example")
+            self.assertEqual(movie["rtScorecard"]["audienceCountMin"], 100)
+
+    def test_score_independent_discovery_checks_edition_and_offers(self):
+        def listing(i, imdb, director, score=None, offered=True):
+            return {"id": i, "content": {"title": "Example", "originalTitle": "Example",
+                    "fullPath": "/us/movie/example", "originalReleaseYear": 2024, "runtime": 92,
+                    "ageCertification": None, "shortDescription": "", "genres": [], "posterUrl": None,
+                    "backdrops": [], "credits": [{"name": director}], "externalIds": {"imdbId": imdb},
+                    "scoring": {"tomatoMeter": score, "tmdbPopularity": 1}}, "paid": [],
+                    "offers": [{"package": {"shortName": "nfx"}, "standardWebURL": "https://www.netflix.com/title/123"}] if offered else []}
+
+        nodes = [listing("verified", None, "Jane Doe"), listing("low-jw", "tt1", "Jane Doe", 65),
+                 listing("wrong-director", None, "Jane Smith"), listing("wrong-id", "tt2", "Jane Doe"),
+                 listing("unavailable", "tt1", "Jane Doe", offered=False)]
+        path = "/m/example"
+        ids = {path: "tt1"}
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "pages"
+            with patch.object(rt, "fetch_scorecard", return_value=primary(director="Jane Doe")) as fetch:
+                catalog = {}
+                refresh.add_year_discoveries(catalog, nodes, ids, [], 1, cache, {"example": [path]})
+                self.assertEqual(set(catalog), {"verified", "low-jw"})
+                self.assertEqual(catalog["verified"]["rtScorecard"]["criticReviews"], 41)
+                self.assertEqual(catalog["low-jw"]["score"], 100)
+                fetch.assert_called_once_with(path)
+            rebuilt = {}
+            refresh.add_year_discoveries(rebuilt, nodes, ids, list(catalog.values()), 0,
+                                         Path(directory) / "empty", {"example": [path]})
+            self.assertEqual(rebuilt, catalog)
+            with patch.object(rt, "fetch_scorecard", return_value=primary(score=80, audience=70, director="Jane Doe")):
+                below = {}
+                refresh.add_year_discoveries(below, nodes, ids, [], 1, Path(directory) / "low", {"example": [path]})
+                self.assertEqual(below, {})
+
+    def test_year_listing_pages_keep_unscored_movies_and_deduplicate(self):
+        def page(ids, next_page=False):
+            return {"totalCount": 3, "edges": [{"node": {"id": i}} for i in ids],
+                    "pageInfo": {"hasNextPage": next_page, "endCursor": "next" if next_page else ""}}
+        def get(query, variables):
+            filters = variables["filter"]
+            self.assertNotIn("tomatoMeter", filters)
+            self.assertEqual(filters["releaseYear"], {"min": 2022, "max": 2022})
+            return {"popularTitles": page(["a", "b"], True) if not variables["after"] else page(["b", "c"])}
+        with patch.object(refresh, "graphql", side_effect=get):
+            self.assertEqual([node["id"] for node in refresh.year_listings(2022)], ["a", "b", "c"])
+
+    def test_large_year_recovers_listings_with_unknown_runtime(self):
+        def source(scores, packages=None, after="", size=100, genre_filter=None):
+            self.assertIsNone(scores)
+            if packages:
+                ids, total = ["no-runtime"], 1
+            elif "runtime" in genre_filter:
+                ids, total = ["known-runtime"], 1
+            else:
+                ids, total = ["first"], 3
+            return {"totalCount": total, "edges": [{"node": {"id": i}} for i in ids],
+                    "pageInfo": {"hasNextPage": False}}
+        with patch.object(refresh, "PAGE_WINDOW", 2), patch.object(refresh, "fetch_page", side_effect=source):
+            self.assertEqual({n["id"] for n in refresh.year_listings(2022)}, {"first", "known-runtime", "no-runtime"})
+
     def test_returning_audience_only_film_rechecks_offers(self):
         old=film(rtScorecard=primary(audience=96))
         source={"tm1":old}
@@ -225,6 +296,10 @@ class Scores(unittest.TestCase):
             self.assertEqual(new["tm1"]["audience"],96)
             self.assertEqual(new["tm1"]["services"],{"Netflix":"https://www.netflix.com/title/123"})
             self.assertEqual(new["tm1"]["stores"],{})
+            node["offers"] = []
+            expired = {}
+            refresh.add_audience(expired, {}, [old])
+            self.assertEqual(expired, {})
 
 if __name__ == "__main__":
     unittest.main()

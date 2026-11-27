@@ -210,8 +210,14 @@ def offer_product(url):
     parts = urlsplit(url)
     if parts.hostname == "www.netflix.com" and re.fullmatch(r"/title/\d+", parts.path):
         return "netflix:" + parts.path.rsplit("/", 1)[1]
+    if parts.hostname == "play.hbomax.com" and re.fullmatch(r"/(?:show|movie)/[0-9a-f-]{36}", parts.path):
+        return "hbo:" + parts.path.rsplit("/", 1)[1]
     if parts.hostname == "tv.apple.com":
-        return next(iter(parse_qs(parts.query).get("playableId", [])), None)
+        playable = parse_qs(parts.query).get("playableId")
+        if playable:
+            return playable[0]
+        asset = re.fullmatch(r"/[a-z]{2}/movie/[^/]+/(umc\.cmc\.[a-z0-9]+)/?", parts.path)
+        return "apple:" + asset[1] if asset else None
     if parts.hostname == "watch.amazon.com":
         return next(iter(parse_qs(parts.query).get("gti", [])), None)
     return fandango_id(url)
@@ -351,6 +357,11 @@ def fetch_pages(queue, db, limit, today):
         time.sleep(0.25)
 
 
+def conflicting_id(movie, path, identities):
+    listed, mapped = movie.get("imdbId"), identities.get(path)
+    return bool(listed and mapped and listed != mapped)
+
+
 def confirmed(movie, requested, record, imdb_path, identities, fix=None):
     if record.get("unavailable"):
         return False
@@ -358,12 +369,12 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
     if fix:
         return (path == fix["rtPath"] and record.get("year") == fix["rtYear"]
                 and ("rtMinutes" not in fix or fix["rtMinutes"] == record.get("minutes")))
-    if identities.get(path) not in (None, movie.get("imdbId")) or not same_edition(movie, path, record):
+    if conflicting_id(movie, path, identities) or not same_edition(movie, path, record):
         return False
     return path == imdb_path or matches_store(movie, record) or matches_credits(movie, record)
 
 
-def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None):
+def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None, raise_on_pause=False):
     paths = film_paths(catalog.values(), identities)
     reviewed = reviewed_matches(catalog.values())
     if path_index is None:
@@ -405,7 +416,7 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                 path = reviewed[m["id"]]["rtPath"]
             elif old.get("rtPath") and (matches_store(m, old.get("rtScorecard", {}))
                                        or matches_credits(m, old.get("rtScorecard", {}))):
-                if identities.get(old["rtPath"]) in (None, m.get("imdbId")):
+                if not conflicting_id(m, old["rtPath"], identities):
                     path = old["rtPath"]
             obvious_conflict = bool(path and listing_edition(m) != editions(path))
             if m.get("rtPath") and (m["rtPath"] != path or obvious_conflict):
@@ -421,11 +432,13 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                     and (not known or known["checked"] < rejected["checked"])):
                 known = {"unavailable": True, "checked": rejected["checked"]}
             probes = [path] if path else []
-            if (not path or obvious_conflict or (path in cache and not known) or
-                    (known and not confirmed(m, path, known, paths.get(m["id"]), identities, reviewed.get(m["id"])))):
+            # Queue alternatives behind an unchecked identity link. A good primary
+            # match skips them; a dead or wrong link can recover in this same pass.
+            if (not known or obvious_conflict or
+                    not confirmed(m, path, known, paths.get(m["id"]), identities, reviewed.get(m["id"]))):
                 probes.extend(p for p in candidate_paths(m, path_index) if p != path)
             for probe in probes:
-                if identities.get(probe) not in (None, m.get("imdbId")) and m["id"] not in reviewed:
+                if conflicting_id(m, probe, identities) and m["id"] not in reviewed:
                     continue
                 due, record = cache.get(probe, ("", None))
                 if probe == path:
@@ -452,6 +465,9 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                     if resolved.get(m["id"], path) == path:
                         apply(m, path, record)
         except ScorecardsPaused as error:
-            return f"{error} Saved {checked:,} completed scorecard checks."
+            message = f"{error} Saved {checked:,} completed scorecard checks."
+            if raise_on_pause:
+                raise ScorecardsPaused(message) from error
+            return message
         noun = "scorecard" if checked == 1 else "scorecards"
         return f"Checked {checked:,} Rotten Tomatoes {noun}."
