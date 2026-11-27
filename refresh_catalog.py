@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 from audience_catalog import identities, rated_movies, read_json
 from review_counts import add_review_counts, DEFAULT_LIMIT
 from count_archive import apply_archives, load_archives
@@ -336,5 +337,7 @@ if __name__ == "__main__":
         parser.error("--scorecard-limit must be zero or greater")
     try:
         main(args.scores_only, args.scorecard_limit)
+    except HTTPError as error:
+        sys.exit(f"Refresh failed for {error.url}: {error}. Your previous catalog is still available.")
     except (ValueError, OSError, KeyError, TypeError) as error:
         sys.exit(f"Refresh failed. Your previous catalog is still available. {error}")

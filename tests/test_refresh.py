@@ -28,6 +28,15 @@ def primary(**changes):
                 **changes)
 
 class Scores(unittest.TestCase):
+    def test_source_retry_timing(self):
+        error = HTTPError("https://example.org", 429, "Too many requests", {}, None)
+        self.assertEqual(audience.retry_delay(error, 0), 60)
+        error.headers["Retry-After"] = "90"
+        self.assertEqual(audience.retry_delay(error, 0), 90)
+        error.headers["Retry-After"] = "Thu, 01 Jan 1970 00:02:00 GMT"
+        with patch.object(audience.time, "time", return_value=30):
+            self.assertEqual(audience.retry_delay(error, 0), 90)
+
     def test_visible_meters_and_unavailable_values(self):
         page=(Path(__file__).parent/"fixtures"/"no-other-land.html").read_bytes()
         self.assertEqual(rt.parse_scorecard(json.loads(rt.SCORECARD.search(page)[1])), {
