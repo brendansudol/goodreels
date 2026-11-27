@@ -208,6 +208,8 @@ def reviewed_matches(movies):
 
 def offer_product(url):
     parts = urlsplit(url)
+    if parts.hostname == "www.netflix.com" and re.fullmatch(r"/title/\d+", parts.path):
+        return "netflix:" + parts.path.rsplit("/", 1)[1]
     if parts.hostname == "tv.apple.com":
         return next(iter(parse_qs(parts.query).get("playableId", [])), None)
     if parts.hostname == "watch.amazon.com":
@@ -257,18 +259,45 @@ def candidate_paths(movie, index=None):
     return sorted(possible, key=lambda p: (not (year and p.endswith("_" + str(year))), p not in candidates, p))
 
 
-def priority(movie):
+def missing_qualifying_count(movie):
     card, archive = movie.get("rtScorecard", {}), movie.get("archivedCounts", {})
-    missing_count = ((card.get("criticReviews") is None and "score" not in archive) or
-                     (card.get("audienceCountMin") is None and "audience" not in archive))
-    both_high = min(movie.get("score") or 0, movie.get("audience") or 0) >= 90
-    if both_high and missing_count:
+    return any((movie.get(meter) or 0) > 80 and card.get(count) is None and archive.get(meter, {}).get("count") is None
+               for meter, count in (("score", "criticReviews"), ("audience", "audienceCountMin")))
+
+
+def priority(movie):
+    missing_count = missing_qualifying_count(movie)
+    lower_score = min(movie.get("score") or 0, movie.get("audience") or 0)
+    if missing_count and lower_score >= 90:
         return 0
-    if movie.get("score") is None or movie.get("audience") is None:
+    if missing_count and lower_score > 80:
         return 1
-    if both_high and archive:
+    if missing_count:
         return 2
-    return 3 if missing_count else 4
+    return 3 if movie.get("score") is None or movie.get("audience") is None else 4
+
+
+def scheduled_pages(jobs, cache):
+    """Fill unchecked pages while rotating previously attempted pages oldest first."""
+    new, repeats = [], []
+    for path, movies in jobs.items():
+        rank = min((priority(m), path != m.get("rtPath"), -m["popularity"]) for m in movies)
+        due, record = cache.get(path, ("", None))
+        checked = max((m.get("rtScorecard", {}).get("checked", "") for m in movies
+                       if m.get("rtPath") == path), default="")
+        checked = max(checked, (record or {}).get("checked", ""))
+        if due or checked:
+            repeats.append((checked or due, rank, path))
+        else:
+            new.append((rank, path))
+    revisits = iter(path for _, _, path in sorted(repeats))
+    for index, (_, path) in enumerate(sorted(new), 1):
+        yield path
+        if index % 4 == 0:
+            revisit = next(revisits, None)
+            if revisit is not None:
+                yield revisit
+    yield from revisits
 
 
 def apply_scorecard(movie, record):
@@ -347,6 +376,10 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
         if confirmed(movie, path, record, paths.get(movie["id"]), identities, reviewed.get(movie["id"])):
             movie["rtPath"] = canonical
             apply_scorecard(movie, record)
+            corrections = reviewed.get(movie["id"], {})
+            for field in ("year", "minutes"):
+                if field in corrections:
+                    movie[field] = corrections[field]
             resolved[movie["id"]] = path
             return True
         elif movie.get("rtPath") == path:
@@ -393,9 +426,9 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                     jobs[probe].append(m)
                 if m["id"] in resolved:
                     break
-        queue = sorted(jobs, key=lambda p: min((priority(m), p != m.get("rtPath"), -m["popularity"]) for m in jobs[p]))
-        if queue and limit:
-            print(f"Checking up to {min(limit, len(queue)):,} of {len(queue):,} pending RT scorecards.", flush=True)
+        queue = scheduled_pages(jobs, cache)
+        if jobs and limit:
+            print(f"Checking up to {min(limit, len(jobs)):,} of {len(jobs):,} pending RT scorecards.", flush=True)
         checked = 0
         pending = (p for p in queue if any(resolved.get(m["id"], p) == p for m in jobs[p]))
         try:

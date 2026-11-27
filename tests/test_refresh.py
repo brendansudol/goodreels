@@ -28,6 +28,43 @@ def primary(**changes):
                 **changes)
 
 class Scores(unittest.TestCase):
+    def test_unchecked_movies_with_two_qualifying_scores_get_checked_first(self):
+        palm = film(score=95, audience=89, rtPath="/m/palm", popularity=1)
+        jobs = {"/m/palm": [palm]}
+        for i in range(5):
+            path = f"/m/other_{i}"
+            jobs[path] = [film(rtPath=path, audience=None, popularity=100+i)]
+        jobs["/m/recent"] = [film(rtPath="/m/recent", rtScorecard=primary(checked="2026-11-07"))]
+        jobs["/m/older"] = [film(rtPath="/m/older", rtScorecard=primary(checked="2026-09-12"))]
+        queue = list(rt.scheduled_pages(jobs, {}))
+        self.assertEqual(queue[0], "/m/palm")
+        self.assertEqual(queue[4], "/m/older")
+        self.assertEqual(queue[-1], "/m/recent")
+        self.assertCountEqual(queue, jobs.keys())
+
+    def test_cold_weekly_rebuild_keeps_verified_counts_with_fresh_offers(self):
+        old = film(score=95, audience=89, rtScorecard=primary(score=95, audience=89,
+                   criticReviews=254, audienceCountMin=2500, checked="2026-11-27"))
+        rebuilt = film(score=95, audience=None, rtPath=None, services={"Hulu": "https://example.org/watch"})
+        with tempfile.TemporaryDirectory() as directory:
+            rt.add_review_counts({rebuilt["id"]: rebuilt}, {"/m/example":"tt1"}, [old], limit=0,
+                                 cache_path=Path(directory)/"empty-cache", path_index={})
+        self.assertEqual(rebuilt["rtScorecard"], old["rtScorecard"])
+        self.assertEqual((rebuilt["score"], rebuilt["audience"]), (95, 89))
+        self.assertIn("Hulu", rebuilt["services"])
+
+    def test_reviewed_listing_metadata_requires_matching_offer(self):
+        movie = film("tm165512", "tt2991224", "Tangerines", year=2020, minutes=23,
+                     rtPath="/m/tangerines", path="/us/movie/tangerines")
+        self.assertNotIn(movie["id"], rt.reviewed_matches([movie]))
+        movie["stores"]["Fandango at Home"]["rent"]["url"] = "https://athome.fandango.com/content/browse/details/Tangerines/1036731"
+        card = primary(title="Tangerines", year=2013, minutes=83, checked="2026-11-27")
+        old = {**movie, "rtScorecard":card}
+        with tempfile.TemporaryDirectory() as directory:
+            rt.add_review_counts({movie["id"]:movie}, {}, [old], limit=0,
+                                 cache_path=Path(directory)/"empty-cache", path_index={})
+        self.assertEqual((movie["year"], movie["minutes"]), (2013, 87))
+
     def test_source_retry_timing(self):
         error = HTTPError("https://example.org", 429, "Too many requests", {}, None)
         self.assertEqual(audience.retry_delay(error, 0), 60)

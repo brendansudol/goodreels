@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from audience_catalog import identities, rated_movies, read_json
-from review_counts import add_review_counts, DEFAULT_LIMIT
+from review_counts import add_review_counts, missing_qualifying_count, DEFAULT_LIMIT
 from count_archive import apply_archives, load_archives
 
 ROOT = Path(__file__).resolve().parent
@@ -315,6 +315,13 @@ def refresh(scores_only, scorecard_limit):
     if not scores_only or list(catalog.values()) != previous:
         save(catalog, snapshot if scores_only else None)
     print(notice, flush=True)
+    both = [m for m in catalog.values() if min(m.get("score") or 0, m.get("audience") or 0) > 80]
+    gaps = sum(missing_qualifying_count(m) for m in both)
+    summary = f"Both meters over 80%: {len(both):,} movies, {gaps:,} missing at least one review count."
+    print(summary, flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            print(summary, file=out)
 
 
 def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT):

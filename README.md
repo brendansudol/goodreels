@@ -26,6 +26,8 @@ Watchlist and seen history live in browser storage. The public site and the loca
 
 The public shelf refreshes every Monday at 08:17 UTC. GitHub Actions checks U.S. subscription, rental and purchase offers, refreshes the Rotten Tomatoes discovery feeds, and checks up to 500 individual scorecards per run. Each movie’s detailed scorecard can be older than the latest availability check. To run an update immediately, choose **Run workflow** on the [Refresh catalog workflow](https://github.com/brendansudol/goodreels/actions/workflows/refresh-catalog.yml).
 
+The refresh prioritizes films that clear the score filters but still need review counts, including films in the 81–89% range. When both queues have work, four new checks alternate with one revisit of a previously checked page. Verified scorecards carry forward in the snapshot between runs.
+
 The shelf starts with the snapshot in `data/catalog.js`. Open **Catalog info** to check the dates for scores and U.S. listings. The local server also offers refresh controls. These commands work from the project folder.
 
 ```sh
