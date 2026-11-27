@@ -253,62 +253,41 @@
     const year = archived ? ` (${archived.date.slice(0, 4)})` : "";
     return `${fmt(n)} ${unit}${n === 1 ? "" : "s"}${year}`;
   }
-  function shortCount(m, meter) {
-    const label = m.rtScorecard?.audienceCountLabel || "";
-    if (meter === "popcornmeter") {
-      const upper = /^fewer than ([\d,]+)/i.exec(label);
-      if (upper) return "<" + upper[1];
-    }
-    const count = countMinimum(m, meter);
-    if (!Number.isInteger(count)) return "—";
-    const plus = meter === "popcornmeter" && label.includes("+") ? "+" : "";
-    if (count >= 1000 && count % 100 === 0) return (count / 1000) + "k" + plus;
-    return fmt(count) + plus;
-  }
   function score(m, meter, compact = false) {
     const value = rating(m, meter);
-    const hasScore = Number.isInteger(value);
-    if (!compact && !hasScore) return "";
-    const { label, icon: symbol } = meters[meter];
+    const percentage = Number.isInteger(value) ? value + "%" : "";
+    if (!compact && !percentage) return "";
+    const { label, icon: symbol, title } = meters[meter];
+    const mark = icon(symbol) + (percentage || "—");
+    if (compact) {
+      const description = title + " " + (percentage || "unavailable");
+      return `<span class="score" role="img" aria-label="${esc(description)}" title="${esc(description)}">${mark}</span>`;
+    }
     const count = countLabel(m, meter);
     const archived = m.archivedCounts?.[meters[meter].field];
     const source = archived ? "Count recorded " + archived.date + " · " + archived.source
       : m.rtScorecard?.checked ? "Scorecard checked " + m.rtScorecard.checked + " UTC" : "";
-    const description = label + " " + (hasScore ? value + "%" : "score unavailable") + ", " + count;
-    const shownCount = compact ? "(" + shortCount(m, meter) + ")" : count;
-    return `<span class="score-with-count${compact ? " card-score" : ""}" title="${esc([description, source].filter(Boolean).join(". "))}" aria-label="${esc(description)}"><span class="score">${icon(symbol)}${hasScore ? value + "%" : "—"}</span><span class="review-count">${esc(shownCount)}</span></span>`;
+    const description = label + " " + percentage + ", " + count;
+    return `<span class="score-with-count" title="${esc([description, source].filter(Boolean).join(". "))}" aria-label="${esc(description)}"><span class="score">${mark}</span><span class="review-count">${esc(count)}</span></span>`;
   }
   const providerDot = (name) =>
     `<span class="provider-dot" aria-hidden="true" style="--provider:${
       colors[name] || "#888"
     }"></span>`;
-  function offerSummary(m) {
-    if (!moviesById.has(m.id)) return "No current listing";
-    const subscriptions = Object.keys(m.services);
-    const included = state.service
-      ? subscriptions.includes(state.service) && state.service
-      : subscriptions[0];
-    if (included) {
-      const more = subscriptions.length - 1;
-      return included + (more ? " +" + more : "");
-    }
-    const stores = m.stores || {};
-    const name = storeForService[state.service] || state.service;
-    const offers = name ? [stores[name]].filter(Boolean) : Object.values(stores);
-    if (!state.includePaid || !offers.length) return "No current listing";
-    const rent = offers.some(offer => offer.rent);
-    const buy = offers.some(offer => offer.buy);
-    const kind = rent && buy ? "Rent or buy" : rent ? "Rent" : "Buy";
-    return name ? kind + " · " + name : kind;
-  }
   function card(m) {
+    const id = esc(m.id);
     const title = esc(displayTitle(m));
-    const meta = [offerSummary(m), !singleYear() && m.year, m.minutes > 0 && runtime(m.minutes)].filter(Boolean);
-    return `<article class="movie-card" data-id="${esc(m.id)}">
-        <div class="art"><button class="poster-open" data-action="detail" aria-label="View ${title} details">${posterTag(m)}</button></div>
-        <h2 class="card-title">${title}</h2>
-        <div class="card-scores">${meterGroups.both.map((meter) => score(m, meter, true)).join("")}</div>
-        <p class="card-meta">${meta.map(esc).join(" · ")}</p>
+    return `<article class="movie-card" data-id="${id}">
+      <h2 class="card-heading" aria-labelledby="card-title-${id}">
+        <button type="button" class="poster-open" data-action="detail" aria-haspopup="dialog"
+          aria-label="View ${title} details" aria-describedby="card-scores-${id}">
+          ${posterTag(m)}
+          <span class="card-overlay">
+            <span class="card-title" id="card-title-${id}" title="${title}">${title}</span>
+            <span class="card-scores" id="card-scores-${id}">${meterGroups.both.map((meter) => score(m, meter, true)).join("")}</span>
+          </span>
+        </button>
+      </h2>
     </article>`;
   }
   function switchView(view, params = new URLSearchParams()) {
