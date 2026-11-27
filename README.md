@@ -1,6 +1,6 @@
 # Goodreels
 
-Goodreels is a movie guide for finding highly rated films available to stream, rent, or buy in the United States. It combines Rotten Tomatoes scores with JustWatch availability. [Browse Goodreels](https://brendansudol.github.io/goodreels/)
+Goodreels is a movie guide for finding highly rated films available to stream, rent, or buy in the United States. It combines Rotten Tomatoes scores with JustWatch availability. [Browse Goodreels](https://bsudol.com/goodreels/)
 
 ## Run locally
 

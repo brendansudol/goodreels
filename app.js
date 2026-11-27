@@ -979,8 +979,9 @@
     <p>Unseen means you haven’t marked the movie as seen in this browser. Your watchlist and viewing history stay on this device.</p>
     <div id="refresh-area"><p class="source-note">Run <code>python3 refresh_catalog.py --scores-only</code> in the Goodreels folder to update scorecards. Run <code>python3 refresh_catalog.py</code> to refresh U.S. offers too. Reload to see the update.</p></div></div>`;
     showDialog("About the catalog");
-    if (location.hostname.endsWith(".github.io")) $("#refresh-area").remove();
-    else if (location.protocol.startsWith("http")) refreshStatus();
+    if (location.protocol === "file:") return;
+    if (["127.0.0.1", "localhost"].includes(location.hostname)) refreshStatus();
+    else $("#refresh-area").remove();
   }
   async function refreshStatus() {
     const area = $("#refresh-area");
