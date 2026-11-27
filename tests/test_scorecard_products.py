@@ -1,0 +1,144 @@
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import review_counts as rt
+from discovery import ScoreIndex, screen_offers
+
+
+PATH = "/m/waves_2019"
+APPLE = "https://tv.apple.com/us/movie/waves/umc.cmc.4de7jbwhk0795czvy2zslh247"
+SKU = "1485811679"
+
+
+def film(**changes):
+    return {**{"id": "example", "imdbId": "wrong-id", "title": "Waves", "year": 2019, "minutes": 135,
+               "directors": ["Trey Edward Shults"], "path": "/us/movie/waves-2019", "rtPath": None,
+               "score": None, "audience": None, "popularity": 1, "services": {},
+               "stores": {"Apple TV Store": {"rent": {"url": APPLE + "?playableId=tvs.sbd.9001%3A" + SKU}}}},
+            **changes}
+
+
+def card(**changes):
+    return {**{"title": "Waves", "year": 2019, "minutes": 135, "director": "Trey Edward Shults",
+               "retailerIds": {"apple.movie": "umc.cmc.4de7jbwhk0795czvy2zslh247"},
+               "score": 84, "audience": 81, "criticReviews": 257, "audienceCountMin": 250,
+               "checked": datetime.now(timezone.utc).date().isoformat()}, **changes}
+
+
+class ScorecardProductTests(unittest.TestCase):
+    def test_edition_labels_follow_the_exact_offer_and_disappear_when_a_required_product_leaves(self):
+        offers = {"rent": {"url": "https://athome.fandango.com/content/browse/details/Film/40326"},
+                  "buy": {"url": "https://athome.fandango.com/content/browse/details/Film-Extended/201683"}}
+        m = film(rtPath=PATH, stores={"Fandango at Home": offers})
+        fix = {"rtPath": PATH, "offerProduct": "201683", "additionalOfferProducts": ["40326"],
+               "editionNote": "Rotten Tomatoes combines reviews of both cuts.",
+               "productLabels": {"40326": "Theatrical cut", "201683": "Extended Edition"}}
+        rt.apply_edition_details(m, fix)
+        self.assertEqual(m["editionInfo"]["offers"]["Fandango at Home"],
+                         {"rent": "Theatrical cut", "buy": "Extended Edition"})
+        offers["buy"] = offers["rent"]
+        rt.apply_edition_details(m, fix)
+        self.assertNotIn("editionInfo", m)
+        self.assertFalse(rt.has_reviewed_products(m, fix))
+
+    def test_only_unique_product_urls_from_film_watch_section(self):
+        def script(attr, data):
+            return f'<script {attr}>{json.dumps(data)}</script>'
+        def parse(urls):
+            body = (script('data-json="vanity"', {"type": "movie", "href": PATH, "title": "Waves"}) +
+                    script('id="media-scorecard-json"', {"criticsScore": {"scorePercent": "84%"}}) +
+                    script('id="where-to-watch-json"', {"affiliates": [{"url": u} for u in urls]}) +
+                    '<a href="https://www.amazon.com/dp/B000IGNORE">Similar movie</a>').encode()
+            return rt.parse_film_page(PATH, PATH, body)
+        urls = [APPLE, APPLE + "?playableId=tvs.sbd.9001%3A" + SKU, "https://tv.apple.com/",
+                "https://itunes.apple.com/us/movie/waves/id" + SKU,
+                "https://www.amazon.com/gp/product/B07WAVES00/ref=pv_ag",
+                "https://athome.fandango.com/content/browse/details/Waves/1281692"]
+        row = parse(urls)
+        self.assertEqual(row["retailerIds"], {"apple.movie": APPLE.split("/")[-1], "apple.sku": SKU,
+                                             "amazon.asin": "B07WAVES00"})
+        self.assertEqual(row["fandangoId"], "1281692")
+        conflict = parse(urls + [APPLE.replace("4de7jbwhk0795czvy2zslh247", "otheredition")])
+        self.assertEqual(conflict["retailerIds"], {"amazon.asin": "B07WAVES00"})
+        self.assertEqual(rt.retailer_ids(APPLE.replace("/us/", "/ca/")), {})
+        self.assertEqual(rt.retailer_ids(APPLE + "?playableId=tvs.sbd.9001:1&playableId=tvs.sbd.9001:2"), {})
+        self.assertEqual(rt.retailer_ids("https://[bad-address"), {})
+        self.assertEqual(rt.retailer_ids("https://www.amazon.com/"), {})
+        self.assertEqual(rt.retailer_ids("https://www.amazon.com.example.org/dp/B07WAVES00"), {})
+
+    def test_conflicting_identifier_requires_independent_credits_and_retail_product(self):
+        movie, identities = film(), {PATH: "correct-id"}
+        self.assertTrue(rt.confirmed(movie, PATH, card(), None, identities))
+        self.assertFalse(rt.confirmed(film(yearSource="Rotten Tomatoes"), PATH, card(), None, identities))
+        for change in ({"director": "Another person"}, {"year": 2020}, {"minutes": 134},
+                       {"title": "Waves (Director's Cut)"}, {"retailerIds": {}},
+                       {"retailerIds": {"apple.movie": APPLE.split("/")[-1], "apple.sku": "12345"}}):
+            with self.subTest(change=change):
+                self.assertFalse(rt.confirmed(movie, PATH, card(**change), None, identities))
+        opera = film(title="Il Postino", year=2012, minutes=160, directors=["Ron Daniels"])
+        row = card(title="Il Postino", year=1994, minutes=108, director="Michael Radford")
+        self.assertFalse(rt.confirmed(opera, PATH, row, None, identities))
+        self.assertFalse(rt.confirmed(opera, PATH, row, None, {}))
+
+    def test_verified_primary_identity_precedes_disputed_search_hit(self):
+        index = ScoreIndex()
+        index.update([dict(card(), rtPath=PATH), dict(card(), rtPath="/m/primary")])
+        self.assertEqual(index.match(film(), "/m/primary", {PATH: "other"}, {}, None)["rtPath"], "/m/primary")
+        index.update([dict(card(), rtPath="/m/another")])
+        self.assertIsNone(index.match(film(), None, {p: "other" for p in index.rows}, {}, None))
+
+    def test_discovery_can_probe_conflicting_search_hit_but_publishes_only_primary_scores(self):
+        from unittest.mock import Mock
+        search = Mock()
+        hit = {k: v for k, v in card(score=100, audience=100).items() if k != "retailerIds"}
+        search.annual.return_value = [{"movies": [dict(hit, rtPath=PATH)]}]
+        search.titles.return_value = []
+        movie, identities = film(), {PATH: "other"}
+        candidates, paths, hints, _ = screen_offers([[{"content": {}, "movie": movie}]], search, {}, [],
+            identities, lambda n, **kw: n["movie"], lambda ms: {}, 2019, 2019, ":memory:", blind_per_year=0)
+        self.assertIsNone(candidates["example"]["score"])
+        seen = []
+        def fetch(queue, db, limit, today):
+            for p in queue:
+                seen.append(p)
+                yield p, card()
+        with tempfile.TemporaryDirectory() as folder, patch.object(rt, "fetch_pages", side_effect=fetch):
+            rt.add_review_counts(candidates, identities, [], 1, Path(folder) / "cache", {},
+                                 nominated_paths=paths, hints=hints)
+        self.assertEqual(seen, [PATH])
+        self.assertEqual(candidates["example"]["score"], 84)
+        self.assertNotIn("_rtCreditEvidence", candidates["example"])
+        with tempfile.TemporaryDirectory() as folder, patch.object(rt, "fetch_pages", side_effect=fetch):
+            unknown = film(directors=[])
+            rt.add_review_counts({"example": unknown}, identities, [], 1, Path(folder) / "cache", {},
+                                 nominated_paths={"example": PATH})
+        self.assertEqual(seen, [PATH])
+
+    def test_year_is_derived_only_from_a_primary_film_with_corroborated_credits_and_product(self):
+        for year, offer, minutes, expected in ((None, True, 135, 2019), (None, False, 135, None),
+                                                  (None, True, 134, None), (2018, True, 135, 2018)):
+            m = film(year=year, minutes=minutes, imdbId="correct-id")
+            if not offer:
+                m["stores"] = {}
+            with self.subTest(year=year, offer=offer, minutes=minutes), tempfile.TemporaryDirectory() as folder:
+                old = dict(m, rtPath=PATH, rtScorecard=card())
+                rt.add_review_counts({m["id"]: m}, {PATH: "correct-id"}, [old], 0, Path(folder) / "cache", {})
+                self.assertEqual(m["year"], expected)
+                self.assertEqual(m.get("yearSource"), "Rotten Tomatoes" if year is None and expected else None)
+
+    def test_scores_only_replay_revalidates_derived_year_without_using_it_as_independent_evidence(self):
+        m = film(year=2019, yearSource="Rotten Tomatoes", rtPath=PATH, rtScorecard=card(), imdbId="correct-id")
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "cache"
+            rt.add_review_counts({m["id"]: m}, {PATH: "correct-id"}, [m], 0, cache, {})
+            self.assertEqual((m["year"], m["yearSource"]), (2019, "Rotten Tomatoes"))
+            m["stores"] = {}
+            rt.add_review_counts({m["id"]: m}, {PATH: "correct-id"}, [m], 0, cache, {})
+            self.assertIsNone(m["year"])
+            self.assertNotIn("yearSource", m)

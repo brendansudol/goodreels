@@ -1,0 +1,63 @@
+import unittest
+from unittest.mock import Mock
+
+from discovery import ScoreIndex, screen_offers
+from review_counts import scheduled_pages
+
+
+def listing(i, year, title, imdb=None):
+    return dict(id=i, year=year, title=title, minutes=90, imdbId=imdb, directors=["Example Director"],
+                popularity=5, path="/us/movie/" + i, stores={}, score=None, audience=None)
+
+
+def hit(i, year, title, **other):
+    return dict(rtPath="/m/" + i, year=year, title=title, minutes=90, directors=["Example Director"],
+                score=95, audience=93, **other)
+
+
+class Discovery(unittest.TestCase):
+    def test_verified_nominations_cover_early_modern_and_missing_id(self):
+        early = listing("early", 1930, "Sample")
+        modern = listing("later", 2022, "Another", "tt123")
+        search = Mock()
+        search.annual.return_value = [{"movies": [hit("early", 1930, "Sample")]}]
+        search.titles.return_value = [(("Another", 2022), [hit("later", 2022, "Another")])]
+        groups = [[dict(content={}, movie=early)], [dict(content={}, movie=modern)]]
+        movies, paths, hints, coverage = screen_offers(
+            groups, search, {}, [], {"/m/later": "tt123"}, lambda n, **kwargs: n["movie"],
+            lambda rows: {}, 1900, 2022, ":memory:", blind_per_year=0)
+        self.assertEqual(paths, {"early": "/m/early", "later": "/m/later"})
+        self.assertEqual(hints, {"/m/early": 0, "/m/later": 0})
+        self.assertIsNone(movies["early"]["audience"])
+        self.assertEqual(coverage[1930]["nominatedBoth"], 1)
+        self.assertEqual(coverage[2022]["offered"], 1)
+
+    def test_ambiguous_same_name_and_conflicting_ids_are_not_evidence(self):
+        index = ScoreIndex()
+        index.update([hit("a", 1930, "Sample"), hit("b", 1930, "Sample")])
+        m = listing("x", 1930, "Sample")
+        self.assertIsNone(index.match(m, None, {}, {}, None))
+        m["imdbId"] = "tt123"
+        self.assertIsNone(index.match(m, None, {"/m/a": "tt998", "/m/b": "tt999"}, {}, None))
+
+    def test_restores_previously_verified_offered_film_missing_from_both_indexes(self):
+        m = listing("film", 1950, "Sample")
+        old = {**m, "rtPath": "/m/film", "rtScorecard": {"title": "Sample", "score": 90, "audience": 90}}
+        search = Mock()
+        search.annual.return_value = []
+        search.titles.return_value = []
+        candidates, paths, _, _ = screen_offers(
+            [[dict(content={}, movie=m)]], search, {}, [old], {}, lambda n, **kwargs: n["movie"],
+            lambda rows: {}, 1950, 1950, ":memory:", blind_per_year=0)
+        self.assertEqual(set(candidates), {"film"})
+        self.assertEqual(paths, {"film": "/m/film"})
+
+    def test_discovery_budget_reaches_years_with_fewer_movies(self):
+        jobs = {"/m/" + str(i): [listing(str(i), 2022, str(i))] for i in range(20)}
+        jobs["/m/early"] = [listing("early", 1927, "Early")]
+        order = list(scheduled_pages(jobs, {}, hints={}))
+        self.assertIn("/m/early", order[:2])
+
+
+if __name__ == "__main__":
+    unittest.main()

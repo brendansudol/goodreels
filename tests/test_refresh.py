@@ -237,27 +237,33 @@ class Scores(unittest.TestCase):
                  listing("unavailable", "tt1", "Jane Doe", offered=False)]
         path = "/m/example"
         ids = {path: "tt1"}
+        def collect(catalog, previous, limit, cache):
+            candidates = {}
+            for node in nodes:
+                m = refresh.movie(node, allow_unrated=True)
+                if m:
+                    candidates[m["id"]] = m
+            refresh.verify_discoveries(catalog, candidates, {}, {}, ids, previous, limit, cache, {"example": [path]})
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / "pages"
             with patch.object(rt, "fetch_scorecard", return_value=primary(director="Jane Doe")) as fetch:
                 catalog = {}
-                refresh.add_year_discoveries(catalog, nodes, ids, [], 1, cache, {"example": [path]})
+                collect(catalog, [], 1, cache)
                 self.assertEqual(set(catalog), {"verified", "low-jw"})
                 self.assertEqual(catalog["verified"]["rtScorecard"]["criticReviews"], 41)
                 self.assertEqual(catalog["low-jw"]["score"], 100)
                 fetch.assert_called_once_with(path)
             rebuilt = {}
-            refresh.add_year_discoveries(rebuilt, nodes, ids, list(catalog.values()), 0,
-                                         Path(directory) / "empty", {"example": [path]})
+            collect(rebuilt, list(catalog.values()), 0, Path(directory) / "empty")
             self.assertEqual(rebuilt, catalog)
             with patch.object(rt, "fetch_scorecard", return_value=primary(score=80, audience=70, director="Jane Doe")):
                 below = {}
-                refresh.add_year_discoveries(below, nodes, ids, [], 1, Path(directory) / "low", {"example": [path]})
+                collect(below, [], 1, Path(directory) / "low")
                 self.assertEqual(below, {})
 
     def test_year_listing_pages_keep_unscored_movies_and_deduplicate(self):
         def page(ids, next_page=False):
-            return {"totalCount": 3, "edges": [{"node": {"id": i}} for i in ids],
+            return {"totalCount": 3, "edges": [{"node": {"id": i, "content": {"originalReleaseYear": 2022}}} for i in ids],
                     "pageInfo": {"hasNextPage": next_page, "endCursor": "next" if next_page else ""}}
         def get(query, variables):
             filters = variables["filter"]
@@ -265,21 +271,50 @@ class Scores(unittest.TestCase):
             self.assertEqual(filters["releaseYear"], {"min": 2022, "max": 2022})
             return {"popularTitles": page(["a", "b"], True) if not variables["after"] else page(["b", "c"])}
         with patch.object(refresh, "graphql", side_effect=get):
-            self.assertEqual([node["id"] for node in refresh.year_listings(2022)], ["a", "b", "c"])
+            self.assertEqual([n["id"] for batch in refresh.discovery_groups(2022) for n in batch], ["a", "b", "c"])
 
-    def test_large_year_recovers_listings_with_unknown_runtime(self):
-        def source(scores, packages=None, after="", size=100, genre_filter=None):
-            self.assertIsNone(scores)
-            if packages:
-                ids, total = ["no-runtime"], 1
-            elif "runtime" in genre_filter:
-                ids, total = ["known-runtime"], 1
-            else:
-                ids, total = ["first"], 3
-            return {"totalCount": total, "edges": [{"node": {"id": i}} for i in ids],
-                    "pageInfo": {"hasNextPage": False}}
-        with patch.object(refresh, "PAGE_WINDOW", 2), patch.object(refresh, "fetch_page", side_effect=source):
-            self.assertEqual({n["id"] for n in refresh.year_listings(2022)}, {"first", "known-runtime", "no-runtime"})
+    def test_full_refresh_retries_inventory_before_using_its_rows(self):
+        from io import StringIO
+        def node(i, year):
+            return {"id": i, "content": {"originalReleaseYear": year}}
+        partial, known, unknown = node("partial", 1999), node("known", 1999), node("unrated", 1930)
+        def interrupted():
+            yield [partial]
+            raise refresh.IncompleteInventory("short result")
+        with patch.object(refresh, "discovery_groups", side_effect=[interrupted(), [[known, unknown]]]), \
+             patch.object(refresh, "movie", side_effect=lambda n: None if n is unknown else n):
+            spool = StringIO()
+            candidates = refresh.stage_offers(spool, discovery_year=1930)
+        self.assertEqual(set(candidates), {"known"})
+        self.assertEqual([json.loads(line) for line in spool], [[unknown]])
+
+    def test_still_offered_verified_movie_cannot_disappear_silently(self):
+        old = film(rtScorecard=primary(checked="2026-11-20"))
+        with patch.object(refresh, "movie", return_value=old):
+            with self.assertRaisesRegex(ValueError, "still-offered"):
+                refresh.verify_retention([[{"id": old["id"]}]], {}, [old], {old["rtPath"]: old["imdbId"]})
+            rejection = {"path": old["rtPath"], "checked": "2026-11-22"}
+            refresh.verify_retention([[{"id": old["id"]}]], {old["id"]: {"rtRejectedPage": rejection}},
+                                     [old], {old["rtPath"]: old["imdbId"]})
+        with patch.object(refresh, "movie", return_value=None):
+            refresh.verify_retention([[{"id": old["id"]}]], {}, [old], {old["rtPath"]: old["imdbId"]})
+
+    def test_weekly_default_shelf_uses_both_cutoffs_and_count_fallback(self):
+        movie = film(score=90, audience=89, rtScorecard={"criticReviews": None, "audienceCountMin": 50},
+                     archivedCounts={"score": {"count": 40}})
+        self.assertEqual(refresh.default_shelf_status(movie, 81), "Eligible")
+        self.assertEqual(refresh.default_shelf_status(movie, 90), "Score below cutoff")
+        movie["rtScorecard"]["audienceCountMin"] = 0
+        self.assertEqual(refresh.default_shelf_status(movie, 81), "Review count below minimum")
+        movie["rtScorecard"].pop("audienceCountMin")
+        self.assertEqual(refresh.default_shelf_status(movie, 81), "Missing review count")
+
+    def test_complete_year_union_refuses_a_missing_offered_listing(self):
+        with patch.object(refresh, "source_totals", return_value=(3, 2)), \
+             patch.object(refresh, "inventory_batches", return_value=[(1902, 2026, [{"id": "dated"}])]), \
+             patch.object(refresh, "undated_listings", return_value=[{"id": "unknown"}]):
+            with self.assertRaises(refresh.IncompleteInventory):
+                list(refresh.discovery_groups())
 
     def test_returning_audience_only_film_rechecks_offers(self):
         old=film(rtScorecard=primary(audience=96))

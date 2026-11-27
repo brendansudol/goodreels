@@ -108,11 +108,19 @@ def parse_film_page(path, final_path, body):
         if re.fullmatch(r"[0-9]{4}", str(details.get("releaseYear"))):
             result["year"] = int(details["releaseYear"])
             release_years.add(result["year"])
+        products = defaultdict(set)
         for offer in details.get("affiliates") or []:
-            store_id = fandango_id(offer.get("url") or "")
-            if store_id:
-                result["fandangoId"] = store_id
-                break
+            for kind, value in retailer_ids(offer.get("url") or "").items():
+                products[kind].add(value)
+        # If the page promotes multiple editions from the same retailer, none
+        # of that retailer's links establishes which edition was reviewed.
+        ambiguous = {kind.split(".")[0] for kind, values in products.items() if len(values) > 1}
+        unique = {kind: next(iter(values)) for kind, values in products.items()
+                  if kind.split(".")[0] not in ambiguous}
+        if "fandango" in unique:
+            result["fandangoId"] = unique.pop("fandango")
+        if unique:
+            result["retailerIds"] = unique
     # The hero sometimes promotes a future anniversary screening. The movie's
     # structured data also supplies its original release and credited directors.
     schema = MOVIE_SCHEMA.search(body)
@@ -143,23 +151,75 @@ def fandango_id(url):
             return match[1]
 
 
+def retailer_ids(url):
+    """Identify only product-specific US watch links. Amazon ASINs and GTIs are separate."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return {}
+    if parts.scheme not in ("http", "https") or parts.username or parts.password:
+        return {}
+    host = parts.hostname
+    if host == "tv.apple.com":
+        entity = re.fullmatch(r"/us/movie/[^/]+/(umc\.cmc\.[a-z0-9]+)/?", parts.path)
+        if not entity:
+            return {}
+        ids = {"apple.movie": entity[1]}
+        playable = set(parse_qs(parts.query).get("playableId", []))
+        if len(playable) > 1:
+            return {}
+        if playable:
+            sku = re.fullmatch(r"tvs\.sbd\.9001:(\d+)", next(iter(playable)))
+            if sku:
+                ids["apple.sku"] = sku[1]
+        return ids
+    if host == "itunes.apple.com":
+        sku = re.fullmatch(r"/us/movie/(?:[^/]+/)?id(\d+)/?", parts.path)
+        return {"apple.sku": sku[1]} if sku else {}
+    if host in ("www.amazon.com", "amazon.com", "www.primevideo.com", "watch.amazon.com"):
+        if host == "watch.amazon.com" and parts.path.rstrip("/") == "/detail":
+            values = parse_qs(parts.query).get("gti", [])
+            product = values[0] if len(values) == 1 else ""
+        else:
+            match = re.fullmatch(r"/(?:gp/product|gp/video/detail|dp|detail)/([^/]+)(?:/ref=[^/]*)?/?", parts.path)
+            product = match[1] if match else ""
+        if re.fullmatch(r"amzn1\.dv\.gti\.[a-z0-9-]+", product):
+            return {"amazon.gti": product}
+        if re.fullmatch(r"[A-Z0-9]{10}", product):
+            return {"amazon.asin": product}
+    product = fandango_id(url)
+    return {"fandango": product} if product else {}
+
+
 def film_paths(movies, identities):
+    listings = defaultdict(list)
+    for movie in movies:
+        if movie.get("imdbId"):
+            listings[movie["imdbId"]].append(movie["id"])
     by_imdb = defaultdict(set)
     for path, imdb in identities.items():
-        if FILM_PATH.fullmatch(path):
+        if imdb in listings and FILM_PATH.fullmatch(path):
             by_imdb[imdb].add(path)
-    paths = {}
-    for movie in movies:
-        matches = by_imdb.get(movie.get("imdbId"), ())
-        if len(matches) == 1:
-            paths[movie["id"]] = next(iter(matches))
-    return paths
+    return {movie_id: next(iter(paths)) for imdb, paths in by_imdb.items() if len(paths) == 1
+            for movie_id in listings[imdb]}
 
 
-def matches_store(movie, record):
+def matches_store(movie, record, *, undated_credits=False):
     store_id = record.get("fandangoId")
     offers = movie.get("stores", {}).get("Fandango at Home", {})
-    return bool(store_id) and any(fandango_id(o["url"]) == store_id for o in offers.values())
+    if store_id and any(fandango_id(o["url"]) == store_id for o in offers.values()):
+        return True
+    wanted = record.get("retailerIds") or {}
+    if not wanted or not (undated_credits or matches_credits(movie, record)):
+        return False
+    urls = list(movie.get("services", {}).values())
+    urls.extend(o["url"] for store in movie.get("stores", {}).values() for o in store.values())
+    for url in urls:
+        ids = retailer_ids(url)
+        shared = wanted.keys() & ids.keys()
+        if shared and all(wanted[k] == ids[k] for k in shared):
+            return True
+    return False
 
 
 def editions(text):
@@ -197,13 +257,25 @@ def reviewed_matches(movies):
         row = rows.get(movie["id"])
         if not row or row["imdbId"] != movie.get("imdbId") or row["listingPath"] != movie.get("path"):
             continue
-        if row.get("offerProduct"):
-            urls = list(movie.get("services", {}).values())
-            urls.extend(o["url"] for store in movie.get("stores", {}).values() for o in store.values())
-            if not any(offer_product(url) == row["offerProduct"] for url in urls):
-                continue
+        # Scores-only refreshes see the already-corrected metadata. Accept it
+        # only on the same verified page; fresh listings still need the guards.
+        saved_match = movie.get("rtPath") == row["rtPath"] and bool(movie.get("rtScorecard"))
+        guards = (("listingTitle", "title"), ("listingYear", "year"), ("listingMinutes", "minutes"))
+        if any(key in row and movie.get(field) != row[key]
+               and not (saved_match and field in row and movie[field] == row[field])
+               for key, field in guards):
+            continue
+        if row.get("offerProduct") and not has_reviewed_products(movie, row):
+            continue
         result[movie["id"]] = row
     return result
+
+
+def has_reviewed_products(movie, row):
+    urls = list(movie.get("services", {}).values())
+    urls.extend(o["url"] for store in movie.get("stores", {}).values() for o in store.values())
+    required = {row["offerProduct"], *row.get("additionalOfferProducts", [])}
+    return required.issubset(offer_product(url) for url in urls)
 
 
 def offer_product(url):
@@ -212,6 +284,9 @@ def offer_product(url):
         return "netflix:" + parts.path.rsplit("/", 1)[1]
     if parts.hostname == "play.hbomax.com" and re.fullmatch(r"/(?:show|movie)/[0-9a-f-]{36}", parts.path):
         return "hbo:" + parts.path.rsplit("/", 1)[1]
+    if parts.hostname == "www.disneyplus.com":
+        asset = re.fullmatch(r"/browse/entity-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?", parts.path)
+        return "disney:" + asset[1] if asset else None
     if parts.hostname == "tv.apple.com":
         playable = parse_qs(parts.query).get("playableId")
         if playable:
@@ -229,7 +304,7 @@ def normalized(value):
 
 
 def name_keys(movie):
-    names = [movie["title"], slug_key(movie.get("path") or "")]
+    names = [movie["title"], movie.get("originalTitle"), slug_key(movie.get("path") or "")]
     for o in movie.get("stores", {}).get("Fandango at Home", {}).values():
         if fandango_id(o["url"]):
             names.append(urlsplit(o["url"]).path.rstrip("/").split("/")[-2])
@@ -243,6 +318,20 @@ def matches_credits(movie, record):
                 and abs(movie["minutes"] - record["minutes"]) <= 3
                 and normalized(record.get("title", "")) in name_keys(movie)
                 and directors.intersection(normalized(d) for d in movie.get("directors", [])))
+
+
+def exact_edition_credits(movie, path, record, *, allow_undated=False):
+    """Independent title, year, director and exact runtime, including cut labels."""
+    names = {normalized(n) for n in (movie.get("title"), movie.get("originalTitle")) if n}
+    if not record or not record.get("year"):
+        return False
+    if movie.get("yearSource") == "Rotten Tomatoes" and not allow_undated:
+        return False
+    if allow_undated and (not movie.get("year") or movie.get("yearSource") == "Rotten Tomatoes"):
+        movie = {**movie, "year": record["year"]}
+    return (normalized(record.get("title") or "") in names
+            and movie.get("minutes") == record.get("minutes")
+            and matches_credits(movie, record) and same_edition(movie, path, record))
 
 
 def candidate_paths(movie, index=None):
@@ -283,11 +372,13 @@ def priority(movie):
     return 3 if movie.get("score") is None or movie.get("audience") is None else 4
 
 
-def scheduled_pages(jobs, cache):
+def scheduled_pages(jobs, cache, hints=None):
     """Fill unchecked pages while rotating previously attempted pages oldest first."""
     new, repeats = [], []
     for path, movies in jobs.items():
         rank = min((priority(m), path != m.get("rtPath"), -m["popularity"]) for m in movies)
+        if hints is not None:
+            rank = (hints.get(path, 2), *rank)
         due, record = cache.get(path, ("", None))
         checked = max((m.get("rtScorecard", {}).get("checked", "") for m in movies
                        if m.get("rtPath") == path), default="")
@@ -298,8 +389,27 @@ def scheduled_pages(jobs, cache):
             repeats.append((checked or due, rank, path))
         else:
             new.append((rank, path))
-    revisits = iter(path for _, _, path in sorted(repeats))
-    for index, (_, path) in enumerate(sorted(new), 1):
+    def ordered(entries):
+        paths = [entry[-1] for entry in sorted(entries)]
+        if hints is None:
+            yield from paths
+            return
+        # Distribute discovery requests across years before visiting a year
+        # again. Each year's strongest unchecked candidates come first.
+        from collections import deque
+        by_year = defaultdict(deque)
+        for path in paths:
+            year = jobs[path][0].get("year") or 0
+            by_year[year].append(path)
+        years = deque(by_year.values())
+        while years:
+            group = years.popleft()
+            yield group.popleft()
+            if group:
+                years.append(group)
+
+    revisits = iter(ordered(repeats))
+    for index, path in enumerate(ordered(new), 1):
         yield path
         if index % 4 == 0:
             revisit = next(revisits, None)
@@ -318,12 +428,32 @@ def apply_scorecard(movie, record):
             movie[field] = record.get(field)
 
 
+def apply_edition_details(movie, correction):
+    """Publish an aggregate-score note and labels only for this verified set of products."""
+    movie.pop("editionInfo", None)
+    if (not correction or not correction.get("editionNote") or movie.get("rtPath") != correction["rtPath"]
+            or not has_reviewed_products(movie, correction)):
+        return
+    labels = correction.get("productLabels", {})
+    offers = {}
+    for store, transactions in movie.get("stores", {}).items():
+        for kind, offer in transactions.items():
+            label = labels.get(offer_product(offer["url"]))
+            if label:
+                offers.setdefault(store, {})[kind] = label
+    for service, url in movie.get("services", {}).items():
+        label = labels.get(offer_product(url))
+        if label:
+            offers.setdefault(service, {})["stream"] = label
+    movie["editionInfo"] = {"note": correction["editionNote"], "offers": offers}
+
+
 def clear_match(movie):
     from_browse = movie.pop("criticFromBrowse", False)
     if "score" in movie.get("rtScorecard", {}) or from_browse:
         movie["score"] = None
     movie["rtPath"] = movie["audience"] = None
-    for key in ("rtScorecard", "rtTitle", "archivedCounts"):
+    for key in ("rtScorecard", "rtTitle", "archivedCounts", "editionInfo"):
         movie.pop(key, None)
 
 
@@ -369,12 +499,18 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
     if fix:
         return (path == fix["rtPath"] and record.get("year") == fix["rtYear"]
                 and ("rtMinutes" not in fix or fix["rtMinutes"] == record.get("minutes")))
-    if conflicting_id(movie, path, identities) or not same_edition(movie, path, record):
+    if conflicting_id(movie, path, identities):
+        return exact_edition_credits(movie, path, record) and matches_store(movie, record)
+    if not same_edition(movie, path, record):
         return False
+    if not movie.get("year") and exact_edition_credits(movie, path, record, allow_undated=True):
+        if matches_store(movie, record, undated_credits=True):
+            return True
     return path == imdb_path or matches_store(movie, record) or matches_credits(movie, record)
 
 
-def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None, raise_on_pause=False):
+def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None,
+                      raise_on_pause=False, nominated_paths=None, hints=None):
     paths = film_paths(catalog.values(), identities)
     reviewed = reviewed_matches(catalog.values())
     if path_index is None:
@@ -391,6 +527,14 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             movie.pop("rtRejectedPage", None)
             apply_scorecard(movie, record)
             corrections = reviewed.get(movie["id"], {})
+            apply_edition_details(movie, corrections)
+            if not movie.get("year") and record.get("year") and (
+                    corrections.get("year") == record["year"]
+                    or (not conflicting_id(movie, canonical, identities)
+                        and exact_edition_credits(movie, canonical, record, allow_undated=True)
+                        and matches_store(movie, record, undated_credits=True))):
+                movie["year"] = record["year"]
+                movie["yearSource"] = "Rotten Tomatoes"
             for field in ("year", "minutes"):
                 if field in corrections:
                     movie[field] = corrections[field]
@@ -407,15 +551,25 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
         cache = {p: (due, json.loads(body) if body else None) for p, due, body in db.execute("SELECT * FROM pages")}
         for m in catalog.values():
             old = prior.get(m["id"], {})
+            m.pop("editionInfo", None)
+            # A scores-only replay can receive a previously derived date.
+            # Validate it again using the current offer and individual page.
+            if m.get("yearSource") == "Rotten Tomatoes":
+                del m["yearSource"]
+                m["year"] = None
             if (old.get("imdbId"), old.get("path")) != (m.get("imdbId"), m.get("path")):
                 old = {}
             if old.get("directors") and not m.get("directors"):
                 m["directors"] = old["directors"]
+            evidence = m.pop("_rtCreditEvidence", {})
             path = paths.get(m["id"])
             if m["id"] in reviewed:
                 path = reviewed[m["id"]]["rtPath"]
-            elif old.get("rtPath") and (matches_store(m, old.get("rtScorecard", {}))
-                                       or matches_credits(m, old.get("rtScorecard", {}))):
+            elif nominated_paths and nominated_paths.get(m["id"]):
+                candidate = nominated_paths[m["id"]]
+                if not conflicting_id(m, candidate, identities):
+                    path = candidate
+            elif old.get("rtPath") and confirmed(m, old["rtPath"], old.get("rtScorecard", {}), None, identities):
                 if not conflicting_id(m, old["rtPath"], identities):
                     path = old["rtPath"]
             obvious_conflict = bool(path and listing_edition(m) != editions(path))
@@ -436,23 +590,33 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             # match skips them; a dead or wrong link can recover in this same pass.
             if (not known or obvious_conflict or
                     not confirmed(m, path, known, paths.get(m["id"]), identities, reviewed.get(m["id"]))):
+                disputed = (nominated_paths or {}).get(m["id"]) or old.get("rtPath")
+                if disputed and disputed != path and conflicting_id(m, disputed, identities):
+                    probes.append(disputed)
                 probes.extend(p for p in candidate_paths(m, path_index) if p != path)
-            for probe in probes:
-                if conflicting_id(m, probe, identities) and m["id"] not in reviewed:
-                    continue
+            for probe in dict.fromkeys(probes):
                 due, record = cache.get(probe, ("", None))
                 if probe == path:
                     record = known
                 saved = old.get("rtScorecard") if old.get("rtPath") == probe else None
                 if saved and (not record or saved["checked"] > record["checked"]):
                     record = saved
+                if conflicting_id(m, probe, identities) and m["id"] not in reviewed:
+                    credits = evidence if evidence.get("rtPath") == probe else record
+                    if not exact_edition_credits(m, probe, credits):
+                        continue
+                    # Resolve an untried primary identity before spending the
+                    # budget on a competing identifier. A failed primary can
+                    # be followed by a proven credit match on the next run.
+                    if path and path != probe and not known:
+                        continue
                 if record:
                     apply(m, probe, record)
                 if due <= today.isoformat() and (not record or record.get("checked", "") <= oldest):
                     jobs[probe].append(m)
                 if m["id"] in resolved:
                     break
-        queue = scheduled_pages(jobs, cache)
+        queue = scheduled_pages(jobs, cache, hints)
         if jobs and limit:
             print(f"Checking up to {min(limit, len(jobs)):,} of {len(jobs):,} pending RT scorecards.", flush=True)
         checked = 0

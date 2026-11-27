@@ -562,12 +562,14 @@
     style: "currency",
     currency: "USD",
   });
-  function storeRow([name, offers]) {
+  function storeRow([name, offers], editions) {
     const links = ["rent", "buy"]
       .filter((kind) => offers[kind])
       .map((kind) => {
         const { url, price } = offers[kind];
-        const label = kind === "rent" ? "Rent" : "Buy";
+        const action = kind === "rent" ? "Rent" : "Buy";
+        const edition = editions?.[name]?.[kind];
+        const label = edition ? `${action} · ${edition}` : action;
         const text = Number.isFinite(price)
           ? `${label} ${dollars.format(price)}`
           : label;
@@ -593,13 +595,13 @@
             url
           )}" target="_blank" rel="noopener noreferrer">${providerDot(
             name
-          )}${esc(name)}</a>`
+          )}${esc([name, m.editionInfo?.offers?.[name]?.stream].filter(Boolean).join(" · "))}</a>`
       )
       .join("");
     const stores =
       current && state.includePaid
         ? Object.entries(m.stores || {})
-            .map(storeRow)
+            .map((entry) => storeRow(entry, m.editionInfo?.offers))
             .join("")
         : "";
     const rt = /^\/m\/[a-zA-Z0-9_-]+$/.test(m.rtPath)
@@ -628,6 +630,7 @@
       .join(" · ")}</div>
         <p class="detail-genres">${m.genres.map(esc).join(" · ")}</p>
         ${ratings}</div></div>
+        ${current && m.editionInfo?.note ? `<p class="source-note">${esc(m.editionInfo.note)}</p>` : ""}
         ${
           m.description
             ? `<p class="detail-description">${esc(m.description)}</p>`
@@ -658,7 +661,7 @@
           m.path
         )}" target="_blank" rel="noopener noreferrer">JustWatch</a> · ${date(
       current ? catalog.offersUpdated || catalog.updated : row.asOf
-    )}. <a href="${esc(
+    )}. ${m.yearSource === "Rotten Tomatoes" ? "Release year from the matched Rotten Tomatoes scorecard. " : ""}<a href="${esc(
       rt
     )}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a></p></div>`;
     showDialog(displayTitle(m));
@@ -974,8 +977,9 @@
     )} movies</dd><dt>${meterLabel()} · 90% and up</dt><dd>${fmt(
       catalog.movies.filter((m) => qualifyingScore(m) >= 90).length
     )} movies</dd></dl>
-    <p>The Tomatometer is the percentage of positive critic reviews. The Popcornmeter is the percentage of positive audience ratings. Goodreels reads both meters and their counts from the film’s <a href="https://www.rottentomatoes.com/about" target="_blank" rel="noopener noreferrer">Rotten Tomatoes</a> scorecard. It also uses scores from RT’s movie listings and Tomatometer scores from JustWatch. A year beside a count identifies a matching historical score and count from <a href="https://www.wikidata.org/wiki/Property:P7887" target="_blank" rel="noopener noreferrer">Wikidata</a> or the <a href="https://www.kaggle.com/datasets/stefanoleone992/rotten-tomatoes-movies-and-critic-reviews-dataset" target="_blank" rel="noopener noreferrer">2020 Rotten Tomatoes dataset</a>. Choose <strong>Any count</strong> to include films with small or unknown counts. Prices are in U.S. dollars.</p>
+    <p>The Tomatometer is the percentage of positive critic reviews. The Popcornmeter is the percentage of positive audience ratings. Goodreels reads both meters and their counts from the film’s <a href="https://www.rottentomatoes.com/about" target="_blank" rel="noopener noreferrer">Rotten Tomatoes</a> scorecard. It also uses scores from RT’s movie listings and Tomatometer scores from JustWatch. When a U.S. listing has no release year, Goodreels can use the year from a matching film edition on Rotten Tomatoes. A year beside a count identifies a matching historical score and count from <a href="https://www.wikidata.org/wiki/Property:P7887" target="_blank" rel="noopener noreferrer">Wikidata</a> or the <a href="https://www.kaggle.com/datasets/stefanoleone992/rotten-tomatoes-movies-and-critic-reviews-dataset" target="_blank" rel="noopener noreferrer">2020 Rotten Tomatoes dataset</a>. Choose <strong>Any count</strong> to include films with small or unknown counts. Prices are in U.S. dollars.</p>
     <p>Both requires each score to clear the selected threshold. In this mode, Highest score sorts by the lower of the two percentages. Most audience ratings sorts by the count shown, using the lower end of a range such as 10,000+. Movies with unknown counts sort last.</p>
+    <p><a href="docs/all-years-coverage.html">View the year-by-year coverage audit</a> for the titles we verified and gaps that remain.</p>
     <p>Unseen means you haven’t marked the movie as seen in this browser. Your watchlist and viewing history stay on this device.</p>
     <div id="refresh-area"><p class="source-note">Run <code>python3 refresh_catalog.py --scores-only</code> in the Goodreels folder to update scorecards. Run <code>python3 refresh_catalog.py</code> to refresh U.S. offers too. Reload to see the update.</p></div></div>`;
     showDialog("About the catalog");

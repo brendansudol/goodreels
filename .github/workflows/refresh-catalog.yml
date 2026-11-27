@@ -31,10 +31,11 @@ jobs:
             data/.rt-imdb.json.gz
             data/.rt-paths.gz
             data/.rt-scorecards.sqlite3
+            data/.rt-title-search.sqlite3
           key: rt-sources-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: rt-sources-v1-
       - name: Refresh U.S. offers, scores and review counts
-        run: python3 -u refresh_catalog.py
+        run: python3 -u refresh_catalog.py --scorecard-limit 1500
       - name: Commit the refreshed snapshot
         run: |
           git add -- data/catalog.js
@@ -44,10 +45,12 @@ jobs:
                 commit -m 'Refresh Goodreels scores and U.S. availability'
             git push origin HEAD:main
           fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum data/catalog.js | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
         id: snapshot
     outputs:
       digest: ${{ steps.snapshot.outputs.digest }}
+      commit: ${{ steps.snapshot.outputs.commit }}
 
   publish:
     needs: refresh
@@ -76,3 +79,21 @@ jobs:
           done
           echo "::error::GitHub Pages did not serve the expected catalog."
           exit 1
+
+  store-audit:
+    needs: refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.refresh.outputs.commit }}
+      - name: Check Apple Store products against film editions
+        run: python3 audit_store_products.py --catalog data/catalog.js --output apple-products.json --github-summary
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apple-product-check
+          path: apple-products.json
+          retention-days: 30
