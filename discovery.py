@@ -116,6 +116,14 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 candidates[movie_id] = dict(item)
                 paths[movie_id] = prior['rtPath']
                 hints.setdefault(prior['rtPath'], 1)
+            correction = fixes.get(movie_id)
+            if not card and correction:
+                # A reviewed product can identify a film even when RT search
+                # omits it. The individual page still decides its eligibility.
+                path = correction['rtPath']
+                candidates[movie_id] = dict(item)
+                paths[movie_id] = path
+                hints.setdefault(path, 1)
             if hit and max(hit.get('score') or 0, hit.get('audience') or 0) > 80:
                 candidates[movie_id] = dict(item)
                 path = hit['rtPath']

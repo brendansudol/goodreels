@@ -52,6 +52,18 @@ class Discovery(unittest.TestCase):
         self.assertEqual(set(candidates), {"film"})
         self.assertEqual(paths, {"film": "/m/film"})
 
+    def test_reviewed_product_nominates_its_page_even_without_search_or_cache(self):
+        m = listing("film", 1950, "Sample")
+        search = Mock()
+        search.annual.return_value = []
+        search.titles.return_value = []
+        candidates, paths, hints, _ = screen_offers(
+            [[dict(content={}, movie=m)]], search, {}, [], {}, lambda n, **kwargs: n["movie"],
+            lambda rows: {"film": {"rtPath": "/m/primary"}}, 1950, 1950, ":memory:", blind_per_year=0)
+        self.assertEqual(paths, {"film": "/m/primary"})
+        self.assertIn("/m/primary", hints)
+        self.assertIsNone(candidates["film"]["score"])
+
     def test_discovery_budget_reaches_years_with_fewer_movies(self):
         jobs = {"/m/" + str(i): [listing(str(i), 2022, str(i))] for i in range(20)}
         jobs["/m/early"] = [listing("early", 1927, "Early")]

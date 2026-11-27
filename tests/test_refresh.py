@@ -311,7 +311,8 @@ class Scores(unittest.TestCase):
 
     def test_complete_year_union_refuses_a_missing_offered_listing(self):
         with patch.object(refresh, "source_totals", return_value=(3, 2)), \
-             patch.object(refresh, "inventory_batches", return_value=[(1902, 2026, [{"id": "dated"}])]), \
+             patch.object(refresh, "year_range_counts", return_value={(1902, 2026): 1}), \
+             patch.object(refresh, "inventory_batches", return_value=[(1902, 2026, [{"id": "dated", "content": {"originalReleaseYear": 1999}}])]), \
              patch.object(refresh, "undated_listings", return_value=[{"id": "unknown"}]):
             with self.assertRaises(refresh.IncompleteInventory):
                 list(refresh.discovery_groups())

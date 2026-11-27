@@ -8,12 +8,15 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from audience_catalog import identities, rated_movies, read_json
+from audit_store_products import lookup_products
 from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, confirmed, film_paths,
                            missing_qualifying_count, offer_product, reviewed_matches)
-from offer_inventory import inventory_batches, undated_listings, source_totals, IncompleteInventory
+from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
+                             undated_listings, source_totals, IncompleteInventory)
 from rt_search import MovieSearch
 from discovery import screen_offers
 from count_archive import apply_archives, load_archives
@@ -38,6 +41,21 @@ EXCLUDED_PAID_PRODUCTS = {
     ("tm85393", "tt0013442"): {"tvs.sbd.9001:1612693060"},
     # Kihachi Okamoto's Kill! links to Keiichi Ozawa's Outlaw: Kill!
     ("tm16341", "tt0063186"): {"tvs.sbd.9001:1323070574"},
+    # Marc Craste's short links to a feature documentary about prairie dogs.
+    ("tm33538", "tt1369604"): {"tvs.sbd.9001:963807341"},
+    # The police drama Chasing Gold links to a paddleboarding documentary.
+    ("tm198216", "tt2947064"): {"tvs.sbd.9001:1145540311"},
+}
+# A replacement applies only while the listing still supplies the wrong SKU.
+# Apple must currently offer the feature in the requested transaction mode.
+APPLE_PRODUCT_REPLACEMENTS = {
+    ("tm90940", "tt0430082"): {
+        "tvs.sbd.9001:1378843798": ("815936928", "feng-shui/umc.cmc.5hyc2d746y6zjbx022k3yf3q1"),
+    },
+    ("tm221118", "tt4542660"): {
+        "tvs.sbd.9001:1551871799": ("1560218472", "we-are-blood/umc.cmc.2ubuv53e8x3ed2l4za6mxjskd"),
+        "tvs.sbd.9001:1846493004": ("1849759567", "we-are-blood/umc.cmc.2ubuv53e8x3ed2l4za6mxjskd"),
+    },
 }
 # Disney's U.S. movie page links the general release. JustWatch supplies a
 # separate Spanish-language edition for this particular subscription listing.
@@ -98,7 +116,25 @@ def fetch_page(score_range=(81, 100), packages=None, after="", size=100, genre_f
     return graphql(query, {"filter": filters, "first": size, "after": after, **OFFER_VARIABLES})["popularTitles"]
 
 
-def store_offers(offers, excluded_products=()):
+@lru_cache(maxsize=32)
+def apple_prices(product):
+    try:
+        record = lookup_products([product]).get(product, {})
+    except (URLError, TimeoutError, ValueError) as error:
+        print(f"Apple product {product} could not be verified: {error}", file=sys.stderr)
+        return {}
+    if record.get("kind") != "feature-movie" or record.get("currency") != "USD":
+        return {}
+    result = {}
+    for mode, fields in (("rent", ("trackRentalPrice", "trackHdRentalPrice")),
+                         ("buy", ("trackPrice", "trackHdPrice"))):
+        prices = [record[k] for k in fields if isinstance(record.get(k), (int, float)) and record[k] > 0]
+        if prices:
+            result[mode] = min(prices)
+    return result
+
+
+def store_offers(offers, excluded_products=(), replacements=None):
     """Keep one offer per store and transaction type, using the lowest listed USD price."""
     result = {}
     for offer in offers:
@@ -107,9 +143,16 @@ def store_offers(offers, excluded_products=()):
         url = offer["standardWebURL"] or ""
         if not name or kind not in ("rent", "buy") or not url.startswith("https://"):
             continue
-        if excluded_products and offer_product(url) in excluded_products:
+        product = offer_product(url) if excluded_products or replacements else None
+        if product in excluded_products:
             continue
         price = offer["retailPriceValue"] if offer["currency"] == "USD" else None
+        if replacements and product in replacements:
+            sku, path = replacements[product]
+            price = apple_prices(sku).get(kind)
+            if price is None:
+                continue
+            url = f"https://tv.apple.com/us/movie/{path}?playableId=tvs.sbd.9001%3A{sku}"
         if not isinstance(price, (float, int)) or price <= 0:
             price = None
         store = result.setdefault(name, {})
@@ -140,7 +183,7 @@ def movie(node, audience=None, *, allow_unrated=False):
         if offer_product(streams.get(name, "")) == source_product:
             streams[name] = url
     excluded = EXCLUDED_PAID_PRODUCTS.get((node["id"], imdb_id), ())
-    paid = store_offers(node["paid"], excluded)
+    paid = store_offers(node["paid"], excluded, APPLE_PRODUCT_REPLACEMENTS.get((node["id"], imdb_id)))
     if not (streams or paid):
         return None
     genre_names = {"Science-Fiction": "Sci-Fi", "Kids & Family": "Family"}
@@ -174,10 +217,22 @@ def discovery_groups(year=None):
         for _, _, nodes in inventory_batches(fetch_page, year, year, PACKAGES):
             yield nodes
         return
+    def current_detail(node_id):
+        return next((node for node in detail_batch([node_id]) if node["id"] == node_id), None)
+
+    def scan(lo, hi, attempt):
+        def read_page(*args, **kwargs):
+            # Moving the page boundary makes a repair independent of older
+            # cached pages and catches equal-rank titles that straddled them.
+            return fetch_page(*args, **kwargs, size=100 - attempt)
+        return inventory_batches(read_page if attempt else fetch_page, lo, hi, PACKAGES,
+                                 confirm_moved=current_detail, check_parents=False)
+
     seen = set()
-    for _, _, nodes in inventory_batches(fetch_page, 1, 9999, PACKAGES):
+    for nodes in reconciled_year_groups(scan, lambda scopes: year_range_counts(graphql, PACKAGES, scopes)):
         seen.update(node["id"] for node in nodes)
         yield nodes
+    totals_at_date_check = source_totals(graphql, PACKAGES)
 
     def prior_undated_details(found):
         prior = previous_snapshot().get("coverage", {}).get("undatedListingIds", [])
@@ -191,11 +246,12 @@ def discovery_groups(year=None):
 
     detail_only = set()
     unknown = undated_listings(graphql, fetch_page, recover_missing=prior_undated_details, detail_only=detail_only)
-    total, dated = source_totals(graphql, PACKAGES)
-    if (seen.intersection(n["id"] for n in unknown) or len(seen) != dated
-            or len(seen) + len(unknown) - len(detail_only) != total):
+    final_totals = source_totals(graphql, PACKAGES)
+    observed = (len(seen) + len(unknown) - len(detail_only), len(seen))
+    if seen.intersection(n["id"] for n in unknown) or observed not in (totals_at_date_check, final_totals):
         raise IncompleteInventory(f"All-year inventory returned {len(seen)} dated and "
-                                  f"{len(unknown)} undated listings of {dated} dated and {total} total expected")
+                                  f"{len(unknown)} undated listings against source totals "
+                                  f"{totals_at_date_check} and {final_totals}")
     if detail_only:
         print(f"Rechecked {len(detail_only)} additional current undated offers outside the complete browse index.", flush=True)
     yield unknown

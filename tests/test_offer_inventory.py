@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from offer_inventory import IncompleteInventory, inventory_batches, undated_listings, source_totals
+from offer_inventory import IncompleteInventory, inventory_batches, undated_listings, source_totals, reconciled_year_groups, year_range_counts
 
 
 def page(years, expected=None, cursor=None):
@@ -76,6 +76,34 @@ class OfferedInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(IncompleteInventory, "moved between year partitions"):
             list(inventory_batches(fetch, 2020, 2021, ["nfx"], window=1))
 
+    def test_stale_source_year_uses_independent_detail_during_full_range_scan(self):
+        def fetch(scores, packages, genre_filter):
+            lo, hi = genre_filter["releaseYear"].values()
+            if lo != hi:
+                return page([], expected=2)
+            return page([("other", 2014)] if lo == 2014 else [("moved", 2014)])
+        corrections = []
+        def detail(node_id):
+            corrections.append(node_id)
+            return {"id": node_id, "content": {"originalReleaseYear": 2014, "title": "Current detail"}}
+        batches = list(inventory_batches(fetch, 2014, 2015, ["itu"], window=1, confirm_moved=detail))
+        self.assertEqual(corrections, ["moved"])
+        self.assertEqual(batches[1][2][0]["content"], {"originalReleaseYear": 2014, "title":"Current detail"})
+        with self.assertRaisesRegex(IncompleteInventory, "with year 2014"):
+            list(inventory_batches(fetch, 2014, 2015, ["itu"], window=1, confirm_moved=lambda i: None))
+
+    def test_verified_move_cannot_count_twice_in_full_union(self):
+        region_totals = iter([3,2])
+        def fetch(scores, packages, genre_filter):
+            lo, hi = genre_filter["releaseYear"].values()
+            if lo != hi:
+                return page([], expected=next(region_totals))
+            return page([("other", 2014), ("moved", 2014)] if lo == 2014 else [("moved", 2014)])
+        def detail(i):
+            return {"id": i, "content":{"originalReleaseYear":2014}}
+        groups = list(inventory_batches(fetch, 2014, 2015, ["itu"], window=2, confirm_moved=detail))
+        self.assertEqual([len(nodes) for _, _, nodes in groups], [2,0])
+
     def test_unknown_runtime_is_recovered_from_provider_partition(self):
         def fetch(scores, packages, genre_filter):
             if "runtime" in genre_filter:
@@ -86,6 +114,37 @@ class OfferedInventoryTests(unittest.TestCase):
                         [("unknown", 2022), ("second", 2022)])
         batches = list(inventory_batches(fetch, 2022, 2022, ["nfx", "itu"], window=2))
         self.assertEqual({n["id"] for n in batches[0][2]}, {"short", "unknown", "second"})
+
+    def test_changed_partitions_are_replaced_before_any_rows_reach_the_shelf(self):
+        def node(key, year):
+            return {"id":key, "content":{"originalReleaseYear":year}}
+        calls = []
+        def scan(lo, hi, attempt):
+            calls.append((lo, hi, attempt))
+            if not attempt:
+                return [(2010,2010,[node("old",2010)]), (2015,2015,[node("stable",2015)])]
+            return [(2010,2010,[node("new",2010),node("second",2010)])]
+        def measure(scopes):
+            self.assertEqual(scopes, [(2010,2010),(2015,2015)])
+            return {(2010,2010):2,(2015,2015):1}
+        result = list(reconciled_year_groups(scan, measure))
+        self.assertEqual([[n["id"] for n in group] for group in result], [["new","second"],["stable"]])
+        self.assertEqual(calls, [(1,9999,0),(2010,2010,1)])
+
+    def test_staged_partitions_with_persistent_source_hole_are_rejected(self):
+        def scan(lo, hi, attempt):
+            return [(2000,2000,[])]
+        with self.assertRaisesRegex(IncompleteInventory, "did not reconcile"):
+            list(reconciled_year_groups(scan, lambda scopes: {(2000,2000):1}))
+
+    def test_count_only_recheck_uses_disjoint_unscored_filters(self):
+        def graphql(q, variables):
+            self.assertEqual(q.count("sortBy:RELEASE_YEAR"), 2)
+            self.assertNotIn("tomatoMeter", str(variables))
+            self.assertEqual(variables["f0"]["releaseYear"], {"min":1910,"max":1920})
+            return {"f0":{"totalCount":8},"f1":{"totalCount":1}}
+        self.assertEqual(year_range_counts(graphql, ["nfx"], [(1910,1920),(2024,2024)]),
+                         {(1910,1920):8,(2024,2024):1})
 
     def test_global_totals_and_undated_count_use_the_same_release_year_order(self):
         def graphql(query, variables):
@@ -107,7 +166,8 @@ class OfferedInventoryTests(unittest.TestCase):
             return {"all0": {"totalCount": 3}, "dated0": {"totalCount": 1}}
         def discover():
             return list(refresh.discovery_groups())
-        with patch.object(refresh, "inventory_batches", return_value=[(2025, 2025, [dated])]), \
+        with patch.object(refresh, "year_range_counts", return_value={(2025, 2025): 1}), \
+             patch.object(refresh, "inventory_batches", return_value=[(2025, 2025, [dated])]), \
              patch.object(refresh, "graphql", side_effect=graphql), \
              patch.object(refresh, "fetch_page", return_value=page([("indexed", None), ("dated", 2025)])), \
              patch.object(refresh, "previous_snapshot", return_value={"coverage":{"undatedListingIds":["previous","dated","withdrawn"]}}), \

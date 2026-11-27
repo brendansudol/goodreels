@@ -75,28 +75,47 @@ def _single_year(fetch_page, year_scope, expected, packages, window, rows):
     return rows
 
 
-def inventory_batches(fetch_page, first_year, last_year, packages=None, window=1800):
+def inventory_batches(fetch_page, first_year, last_year, packages=None, window=1800, confirm_moved=None, check_parents=True):
     """Yield (first year, last year, list of full nodes) from verified release-year partitions.
 
     fetch_page has the refresh_catalog.fetch_page signature. Passing None as
     its first argument removes the score filter. Adjacent small years share a
-    request. Each emitted batch is internally complete and safe to checkpoint.
+    request. Batch bounds refer to the source search index. A full scan can
+    pass confirm_moved(id) to validate a different current release year by detail.
+    The staged weekly scan rechecks each leaf and the global total separately,
+    so it can disable the intermediate parent counts when those caches disagree.
     """
     if first_year > last_year:
         raise ValueError("first_year must be no later than last_year")
     if packages is None:
         from refresh_catalog import PACKAGES
         packages = PACKAGES
-    seen = set()
-    for lo, hi, nodes in _year_partitions(fetch_page, first_year, last_year, packages, window):
+    seen, verified_moves = {}, {}
+    def resolve(node):
+        if not confirm_moved:
+            return None
+        if node["id"] not in verified_moves:
+            checked = confirm_moved(node["id"])
+            if (not checked or checked["id"] != node["id"]
+                    or (checked["content"]["originalReleaseYear"] or 0) <= 0):
+                return None
+            verified_moves[node["id"]] = checked
+        return verified_moves[node["id"]]
+
+    for lo, hi, nodes in _year_partitions(fetch_page, first_year, last_year, packages, window, resolve, check_parents):
+        unique = []
         for node in nodes:
             if node["id"] in seen:
+                current = verified_moves.get(node["id"])
+                if current and seen[node["id"]] == current["content"]["originalReleaseYear"]:
+                    continue
                 raise IncompleteInventory(f"JustWatch listing {node['id']} moved between year partitions")
-            seen.add(node["id"])
-        yield lo, hi, nodes
+            seen[node["id"]] = node["content"]["originalReleaseYear"]
+            unique.append(node)
+        yield lo, hi, unique
 
 
-def _year_partitions(fetch_page, first_year, last_year, packages, window):
+def _year_partitions(fetch_page, first_year, last_year, packages, window, resolve, check_parents):
     scope = {"releaseYear": {"min": first_year, "max": last_year}}
     first = fetch_page(None, packages=packages, genre_filter=scope)
     expected = first["totalCount"]
@@ -109,12 +128,14 @@ def _year_partitions(fetch_page, first_year, last_year, packages, window):
     elif len(rows) != expected:
         # Splitting by calendar year includes movies without a published runtime.
         middle = (first_year + last_year) // 2
-        returned = 0
+        returned_ids = set()
         for lo, hi in ((first_year, middle), (middle + 1, last_year)):
-            for start, end, batch in _year_partitions(fetch_page, lo, hi, packages, window):
-                returned += len(batch)
+            for start, end, batch in _year_partitions(fetch_page, lo, hi, packages, window, resolve, check_parents):
+                if check_parents:
+                    returned_ids.update(n["id"] for n in batch)
                 yield start, end, batch
-        if returned != expected:
+        returned = len(returned_ids)
+        if check_parents and returned != expected:
             expected = fetch_page(None, packages=packages, genre_filter=scope)["totalCount"]
             if returned != expected:
                 raise IncompleteInventory(f"Year partition {first_year}–{last_year} returned {returned} of {expected}")
@@ -122,8 +143,73 @@ def _year_partitions(fetch_page, first_year, last_year, packages, window):
     for node in rows.values():
         year = node["content"]["originalReleaseYear"]
         if year is None or not first_year <= year <= last_year:
-            raise IncompleteInventory(f"JustWatch returned {node['id']} with year {year} in {scope}")
+            # The search index and movie metadata can refresh at different times.
+            # A full-range scan may retain the movie under its current detail year.
+            current = resolve(node)
+            if current is None:
+                raise IncompleteInventory(f"JustWatch returned {node['id']} with year {year} in {scope}")
+            rows[node["id"]] = current
     yield first_year, last_year, list(rows.values())
+
+
+def year_range_counts(graphql, packages, ranges):
+    """Measure the disjoint source buckets in batches, with the same order as the final totals."""
+    result = {}
+    for start in range(0, len(ranges), 12):
+        group = ranges[start:start + 12]
+        args, fields, variables = [], [], {}
+        for i, (lo, hi) in enumerate(group):
+            key = f"f{i}"
+            args.append(f"${key}:TitleFilter!")
+            fields.append(f"{key}:popularTitles(country:US,sortBy:RELEASE_YEAR,filter:${key},first:1){{totalCount}}")
+            variables[key] = {"packages": packages, "monetizationTypes": ["FLATRATE", "RENT", "BUY"],
+                              "objectTypes": ["MOVIE"], "releaseYear": {"min": lo, "max": hi}}
+        data = graphql("query(" + ",".join(args) + "){" + " ".join(fields) + "}", variables)
+        result.update({scope: data[f"f{i}"]["totalCount"] for i, scope in enumerate(group)})
+    return result
+
+
+def reconciled_year_groups(scan, measure):
+    """Stage verified date partitions before publishing; reread only ranges that changed."""
+    import json
+    import tempfile
+    with tempfile.TemporaryFile() as spool:
+        chunks = {}
+
+        def stage(scope, nodes):
+            offset = spool.seek(0, 2)
+            raw = json.dumps(nodes, separators=(",", ":")).encode()
+            spool.write(raw)
+            chunks[scope] = (offset, len(raw), len(nodes))
+
+        for lo, hi, nodes in scan(1, 9999, 0):
+            stage((lo, hi), nodes)
+        for attempt in range(3):
+            expected = measure(list(chunks))
+            changed = [scope for scope, (_, _, count) in chunks.items() if count != expected[scope]]
+            if not changed:
+                break
+            if attempt == 2:
+                raise IncompleteInventory(f"Release-year source counts did not reconcile for {changed}")
+            for lo, hi in changed:
+                rows = {}
+                for _, _, nodes in scan(lo, hi, attempt + 1):
+                    rows.update({n["id"]: n for n in nodes})
+                stage((lo, hi), list(rows.values()))
+
+        seen = {}
+        for offset, size, _ in chunks.values():
+            spool.seek(offset)
+            group = []
+            for node in json.loads(spool.read(size)):
+                key, year = node["id"], node["content"]["originalReleaseYear"]
+                if key in seen:
+                    if seen[key] != year:
+                        raise IncompleteInventory(f"Conflicting current release years for {key}")
+                    continue
+                seen[key] = year
+                group.append(node)
+            yield group
 
 
 def _undated_counts(graphql, base, scopes):

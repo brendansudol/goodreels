@@ -1,9 +1,10 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from refresh_catalog import movie
+from refresh_catalog import apple_prices, movie
 
 
 WRONG_APPLE = ("https://tv.apple.com/us/movie/the-little-prince-the-planet-of-the-bubble-gob/"
@@ -29,6 +30,46 @@ def listing(*paid, subscriptions=(), listing_id="tm143992", imdb="tt1754656"):
 
 
 class OfferProductTests(unittest.TestCase):
+    def test_namesakes_remove_only_the_wrong_apple_sku(self):
+        for listing_id, imdb, sku in (("tm33538", "tt1369604", "963807341"),
+                                     ("tm198216", "tt2947064", "1145540311")):
+            with self.subTest(listing=listing_id):
+                url = f"https://tv.apple.com/us/movie/film?playableId=tvs.sbd.9001%3A{sku}"
+                self.assertIsNone(movie(listing(offer("itu", url), listing_id=listing_id, imdb=imdb)))
+                row = movie(listing(offer("itu", url), offer("amz", AMAZON), listing_id=listing_id, imdb=imdb))
+                self.assertEqual(list(row["stores"]), ["Amazon Video"])
+                self.assertIsNotNone(movie(listing(offer("itu", url), listing_id=listing_id, imdb="other")))
+
+    def test_apple_feature_replacements_use_its_current_buy_and_rent_terms(self):
+        def url(sku):
+            return "https://tv.apple.com/us/movie/film?playableId=tvs.sbd.9001%3A" + sku
+        old_a, old_b = url("1551871799"), url("1846493004")
+        node = listing(offer("itu", old_a), offer("itu", old_a, "BUY"),
+                       offer("itu", old_b), offer("itu", old_b, "BUY"), listing_id="tm221118", imdb="tt4542660")
+        with patch("refresh_catalog.apple_prices", side_effect=lambda sku: {
+                "1560218472": {"buy": 5.99}, "1849759567": {"rent": 3.99, "buy": 9.99}}[sku]):
+            result = movie(node)["stores"]["Apple TV Store"]
+        self.assertTrue(result["buy"]["url"].endswith("1560218472"))
+        self.assertEqual(result["buy"]["price"], 5.99)
+        self.assertTrue(result["rent"]["url"].endswith("1849759567"))
+        self.assertEqual(result["rent"]["price"], 3.99)
+        sequel = listing(offer("itu", url("1378843798")), listing_id="tm90940", imdb="tt0430082")
+        with patch("refresh_catalog.apple_prices", return_value={}):
+            self.assertIsNone(movie(sequel))
+        with patch("refresh_catalog.apple_prices", return_value={"rent": 4.49}):
+            result = movie(sequel)["stores"]["Apple TV Store"]
+            self.assertEqual(result["rent"]["price"], 4.49)
+            self.assertTrue(result["rent"]["url"].endswith("815936928"))
+
+    def test_apple_prices_require_a_usd_movie_and_a_positive_price_for_each_mode(self):
+        row = {"kind": "feature-movie", "currency": "USD", "trackHdPrice": 4.99, "trackPrice": 3.99,
+               "trackRentalPrice": -1, "trackHdRentalPrice": 0}
+        self.addCleanup(apple_prices.cache_clear)
+        for changes, expected in (({}, {"buy": 3.99}), ({"kind": "song"}, {}), ({"currency": "CAD"}, {})):
+            with self.subTest(changes=changes), patch("refresh_catalog.lookup_products", return_value={"1": {**row, **changes}}):
+                apple_prices.cache_clear()
+                self.assertEqual(apple_prices("1"), expected)
+
     def test_disney_language_edition_replacement_requires_the_original_active_subscription(self):
         old = "https://www.disneyplus.com/browse/entity-4a68b063-099b-452f-b428-b9b42be79b35"
         general = "https://www.disneyplus.com/browse/entity-c99203fc-eeff-4531-a35e-1f558bedce4f"

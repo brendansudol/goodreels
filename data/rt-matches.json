@@ -997,5 +997,70 @@
     "additionalOfferProducts": [
       "tvs.sbd.9001:1355571732"
     ]
+  },
+  "tm106770": {
+    "imdbId": "tt0011439",
+    "listingPath": "/us/movie/the-mark-of-zorro",
+    "listingTitle": "The Mark of Zorro",
+    "listingYear": 1920,
+    "listingMinutes": 107,
+    "rtPath": "/m/1013380-mark_of_zorro",
+    "rtYear": 1920,
+    "rtMinutes": 90,
+    "offerProduct": "amzn1.dv.gti.872885ce-5196-4367-8a61-ed034434ee47",
+    "evidence": "https://www.primevideo.com/detail/amzn1.dv.gti.872885ce-5196-4367-8a61-ed034434ee47",
+    "editionNote": "Prime Video lists the 90-minute version of the 1920 Douglas Fairbanks film.",
+    "productLabels": {
+      "amzn1.dv.gti.872885ce-5196-4367-8a61-ed034434ee47": "90-minute release"
+    },
+    "minutes": 90
+  },
+  "tm189209": {
+    "imdbId": "tt0069754",
+    "listingPath": "/us/movie/the-baby",
+    "listingTitle": "The Baby",
+    "listingYear": 1973,
+    "listingMinutes": 84,
+    "rtPath": "/m/the-baby1973",
+    "rtYear": 1973,
+    "rtMinutes": 102,
+    "offerProduct": "amzn1.dv.gti.1e88e36b-07ef-4565-9a56-218fac53ea72",
+    "evidence": "https://www.primevideo.com/detail/amzn1.dv.gti.1e88e36b-07ef-4565-9a56-218fac53ea72",
+    "editionNote": "The Prime Video release runs 84 minutes. Rotten Tomatoes lists 102 minutes for the same Ted Post film.",
+    "productLabels": {
+      "amzn1.dv.gti.1e88e36b-07ef-4565-9a56-218fac53ea72": "84-minute release"
+    }
+  },
+  "tm336600": {
+    "imdbId": "tt7219324",
+    "listingPath": "/us/movie/the-house-by-the-sea",
+    "listingTitle": "The House by the Sea",
+    "listingYear": 2017,
+    "listingMinutes": 107,
+    "rtPath": "/m/the_house_by_the_sea",
+    "rtYear": 2017,
+    "rtMinutes": 130,
+    "offerProduct": "tvs.sbd.9001:1631625835",
+    "evidence": "https://tv.apple.com/us/movie/the-house-by-the-sea/umc.cmc.1yyeietmasjogxc4zxea6732y",
+    "editionNote": "The U.S. Apple release runs 107 minutes. Rotten Tomatoes lists 130 minutes for Robert Guédiguian’s film.",
+    "productLabels": {
+      "tvs.sbd.9001:1631625835": "107-minute release"
+    }
+  },
+  "tm1616126": {
+    "imdbId": "tt28088571",
+    "listingPath": "/us/movie/eye-for-an-eye-2025",
+    "listingTitle": "Eye for an Eye",
+    "listingYear": 2025,
+    "listingMinutes": 101,
+    "rtPath": "/m/eye_for_an_eye_2025",
+    "rtYear": 2025,
+    "rtMinutes": 84,
+    "offerProduct": "tvs.sbd.9001:1816040151",
+    "evidence": "https://tv.apple.com/us/movie/eye-for-an-eye/umc.cmc.3228were5ydai6grzb76q63qv",
+    "editionNote": "The U.S. Apple release runs 100 minutes. Rotten Tomatoes lists 84 minutes for Colin Tilley’s film.",
+    "productLabels": {
+      "tvs.sbd.9001:1816040151": "100-minute release"
+    }
   }
 }
