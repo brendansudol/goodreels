@@ -1,0 +1,78 @@
+name: Refresh catalog
+
+on:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-catalog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Test catalog refresh
+        run: python3 -B -m unittest discover -s tests
+      - name: Restore and save source caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/.rt-imdb.json.gz
+            data/.rt-paths.gz
+            data/.rt-scorecards.sqlite3
+          key: rt-sources-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rt-sources-v1-
+      - name: Refresh U.S. offers, scores and review counts
+        run: python3 -u refresh_catalog.py
+      - name: Commit the refreshed snapshot
+        run: |
+          git add -- data/catalog.js
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'Refresh Goodreels scores and U.S. availability'
+            git push origin HEAD:main
+          fi
+          echo "digest=$(sha256sum data/catalog.js | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        id: snapshot
+    outputs:
+      digest: ${{ steps.snapshot.outputs.digest }}
+
+  publish:
+    needs: refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      pages: write
+    steps:
+      # A push made with GITHUB_TOKEN does not trigger branch-based Pages builds.
+      - name: Request a build from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: Verify the published catalog
+        env:
+          EXPECTED: ${{ needs.refresh.outputs.digest }}
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error --location --max-time 60 \
+                "https://bsudol.com/goodreels/data/catalog.js?revision=$EXPECTED&attempt=$attempt" -o catalog.js &&
+                echo "$EXPECTED  catalog.js" | sha256sum --check --status; then
+              echo "Verified the refreshed catalog on GitHub Pages."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::GitHub Pages did not serve the expected catalog."
+          exit 1
