@@ -1,0 +1,162 @@
+import copy
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import audience_catalog as audience
+import refresh_catalog as refresh
+import review_counts as rt
+from count_archive import apply_archives
+
+def film(i="tm1", imdb="tt1", title="Example", **changes):
+    return dict(dict(id=i, imdbId=imdb, title=title, year=2024, minutes=92, score=95, audience=95,
+                     rtPath="/m/example", path="/us/movie/example", popularity=1, services={},
+                     stores={"Fandango at Home":{"rent":{"url":"https://athome.fandango.com/content/browse/details/Example/1234","price":3.99}}}),
+                **changes)
+
+def primary(**changes):
+    return dict(dict(title="Example", year=2024, minutes=92, score=100, audience=95, criticReviews=41,
+                     audienceCountLabel="100+ Verified Ratings", audienceCountMin=100),
+                **changes)
+
+class Scores(unittest.TestCase):
+    def test_visible_meters_and_unavailable_values(self):
+        page=(Path(__file__).parent/"fixtures"/"no-other-land.html").read_bytes()
+        self.assertEqual(rt.parse_scorecard(json.loads(rt.SCORECARD.search(page)[1])), {
+            "score":100, "criticReviews":105, "audience":100, "audienceCountMin":100,
+            "audienceCountLabel":"100+ Verified Ratings"})
+        for label, floor in [("Fewer than 50 Ratings",0),("2.5K+ Verified Ratings",2500),("1,000,000+ Ratings",1000000)]:
+            c=rt.parse_scorecard({"criticsScore":{"reviewCount":3},"audienceScore":{"bandedRatingCount":label}})
+            self.assertEqual(c,{"criticReviews":3,"audienceCountLabel":label,"audienceCountMin":floor})
+        self.assertEqual(rt.parse_scorecard({"criticsScore":{"scorePercent":"0%"},"hideAudienceScore":True,
+                                             "audienceScore":{"scorePercent":"97%","bandedRatingCount":"100+ Ratings"}}),
+                         {"score":0})
+        self.assertEqual(rt.parse_scorecard({"audienceScore":{"bandedRatingCount":"--"}}),{})
+
+    def test_identity_conflicts_and_independent_proof(self):
+        def row(path,i):return {"rt":{"value":"m/"+path},"imdb":{"value":i}}
+        self.assertEqual(audience.unique_identities([row("old","tt1"),row("redux","tt1"),row("other","tt2"),
+                                               row("other","tt3"),row("unique","tt4")]),{"/m/unique":"tt4"})
+        m=film(directors=["Zoë Example"])
+        c=primary(director="Zoe Example")
+        self.assertTrue(rt.confirmed(m,"/m/example",c,None,{}))
+        self.assertFalse(rt.confirmed(m,"/m/example",primary(director="Other Person"),None,{}))
+        self.assertFalse(rt.confirmed(m,"/m/example",primary(year=1981,director="Zoe Example"),None,{}))
+        self.assertFalse(rt.confirmed(film(path="/us/movie/example-directors-cut"),"/m/example",primary(fandangoId="1234"),"/m/example",{}))
+        self.assertFalse(rt.same_edition(m,"/m/example",primary(minutes=160,fandangoId="1234")))
+        self.assertTrue(rt.same_edition(m,"/m/example",primary(year=2020,minutes=92,fandangoId="1234")))
+        self.assertFalse(rt.same_edition(m,"/m/example",primary(year=2020,title="New Edition",fandangoId="1234")))
+        self.assertFalse(rt.confirmed(m,"/m/old",primary(canonicalPath="/m/new"),"/m/old",{}))
+        self.assertTrue(rt.confirmed(m,"/m/old",primary(canonicalPath="/m/new",fandangoId="1234"),"/m/old",{}))
+        self.assertFalse(rt.confirmed(m,"/m/example",c,None,{"/m/example":"tt9"}))
+
+    def test_original_year_and_named_release_versions(self):
+        url="/m/star_wars_episode_iv_a_new_hope"
+        raw=(Path(__file__).parent/"fixtures"/(url[3:]+".html")).read_bytes()
+        card=rt.parse_film_page(url,url,raw)
+        self.assertEqual((card["year"],card["minutes"],card["director"]),(1977,121,"George Lucas"))
+        self.assertIn(2027,card["releaseYears"])
+        m=film(year=2021,directors=["First Director"])
+        c=primary(year=2018,releaseYears=[2018,2021],director="First Director")
+        self.assertTrue(rt.confirmed(m,"/m/example",c,"/m/example",{}))
+        self.assertFalse(rt.confirmed(m,"/m/example",c,None,{}))
+        self.assertEqual(rt.offer_product("https://tv.apple.com/us/movie/film/asset?playableId=tvs.sbd.9001%3A123"),
+                         "tvs.sbd.9001:123")
+
+    def test_browse_preserves_each_published_meter(self):
+        rows=[{"mediaUrl":"/m/critic_only","title":"Critic only","criticsScore":{"score":"92"}},
+              {"mediaUrl":"/m/aud_only","title":"Audience only","audienceScore":{"score":94}},
+              {"mediaUrl":"/m/both","title":"Both","criticsScore":{"score":89},"audienceScore":{"score":0}}]
+        with patch.object(audience,"browse_page",return_value={"grid":{"list":rows},"pageInfo":{}}):
+            result=audience.browse("","critic")
+        self.assertEqual(result["/m/critic_only"]["score"],92)
+        self.assertNotIn("audience",result["/m/critic_only"])
+        self.assertEqual(result["/m/aud_only"]["audience"],94)
+        self.assertEqual(result["/m/both"]["audience"],0)
+        m=film(score=None)
+        refresh.apply_browse(m,result["/m/critic_only"])
+        self.assertEqual((m["score"],m["audience"]),(92,95))
+
+    def test_checkpoint_and_source_pause(self):
+        first=film()
+        second=film("tm2","tt2",rtPath="/m/other",path="/us/movie/other",popularity=0)
+        source=[first,second]
+        ids={"/m/example":"tt1","/m/other":"tt2"}
+        record=primary()
+        del record["score"]
+        exc=HTTPError("https://www.rottentomatoes.com/m/other",429,"Too many requests",{},None)
+        with tempfile.TemporaryDirectory() as d, patch.object(rt.time,"sleep"):
+            db=Path(d)/"cache.db"
+            catalog={m["id"]:copy.deepcopy(m) for m in source}
+            with patch.object(rt,"fetch_scorecard",side_effect=[record,exc]) as get:
+                notice=rt.add_review_counts(catalog,ids,source,limit=2,cache_path=db,path_index={})
+                self.assertEqual(get.call_count,2)
+                self.assertIn("429",notice)
+            self.assertIsNone(catalog["tm1"]["score"])
+            self.assertEqual(catalog["tm1"]["rtScorecard"]["criticReviews"],41)
+            self.assertNotIn("rtScorecard",catalog["tm2"])
+            with sqlite3.connect(db) as check:self.assertEqual(check.execute("SELECT count(*) FROM pages").fetchone()[0],1)
+            with patch.object(rt,"fetch_scorecard",return_value=primary()) as get:
+                rt.add_review_counts(catalog,ids,source,limit=2,cache_path=db,path_index={})
+                get.assert_called_once_with("/m/other")
+            self.assertTrue(all("rtScorecard" in m for m in catalog.values()))
+
+    def test_uncorroborated_cut_stays_unlinked_across_refreshes(self):
+        m=film(path="/us/movie/example-directors-cut",rtScorecard=primary())
+        with tempfile.TemporaryDirectory() as d:
+            for _ in range(2):
+                c={m["id"]:copy.deepcopy(m)}
+                rt.add_review_counts(c,{"/m/example":"tt1"},[m],limit=0,cache_path=Path(d)/"cache",path_index={})
+                m=c[m["id"]]
+                self.assertIsNone(m["rtPath"])
+                self.assertIsNone(m["audience"])
+
+    def test_removed_film_page_expires_its_previous_scorecard(self):
+        m=film(rtScorecard=primary(checked="2020-10-31"))
+        gone=HTTPError("https://www.rottentomatoes.com/m/example",410,"Gone",{},None)
+        with tempfile.TemporaryDirectory() as d,patch.object(rt.time,"sleep"),patch.object(rt,"fetch_scorecard",side_effect=gone):
+            path=Path(d)/"cache"
+            for _ in range(2):
+                c={m["id"]:copy.deepcopy(m)}
+                rt.add_review_counts(c,{"/m/example":"tt1"},[m],limit=1,cache_path=path,path_index={})
+                m=c[m["id"]]
+                self.assertNotIn("rtScorecard",m)
+                self.assertIsNone(m["rtPath"])
+
+    def test_archives_cannot_resurrect_a_hidden_score_or_migrate_to_another_edition(self):
+        old=film(archivedCounts={"audience":{"score":95,"count":200,"date":"2020-10-31","source":"2020 archive"}})
+        m=film(year=2018)
+        rt.apply_scorecard(m,{"title":"Example","score":92,"criticReviews":40})
+        apply_archives({m["id"]:m},[old],{}, {})
+        self.assertIsNone(m["audience"])
+        self.assertNotIn("archivedCounts",m)
+        replacement=film(year=2018, rtPath="/m/new")
+        apply_archives({replacement["id"]:replacement},[old],{}, {})
+        self.assertNotIn("archivedCounts",replacement)
+
+    def test_returning_audience_only_film_rechecks_offers(self):
+        old=film(rtScorecard=primary(audience=96))
+        source={"tm1":old}
+        node={"id":"tm1","content":{"title":"Example","originalTitle":"Example","originalReleaseYear":2024,
+              "fullPath":old["path"],"scoring":{"tomatoMeter":None,"tmdbPopularity":1},
+              "externalIds":{"imdbId":"tt1"},"genres":[],"runtime":92,"ageCertification":None,
+              "shortDescription":"","posterUrl":None,"backdrops":[],"credits":[]},
+              "offers":[{"package":{"shortName":"nfx"},"standardWebURL":"https://www.netflix.com/title/123"}],"paid":[]}
+        with patch.object(refresh,"detail_batch",return_value=[node]) as details:
+            new={}
+            refresh.add_audience(new,{},list(source.values()))
+            details.assert_called_once_with(["tm1"])
+            self.assertEqual(new["tm1"]["audience"],96)
+            self.assertEqual(new["tm1"]["services"],{"Netflix":"https://www.netflix.com/title/123"})
+            self.assertEqual(new["tm1"]["stores"],{})
+
+if __name__ == "__main__":
+    unittest.main()

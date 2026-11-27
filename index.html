@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#faf9f6" />
+    <meta
+      name="description"
+      content="Discover high-scoring streaming movies and keep track of the ones you've seen."
+    />
+    <title>Goodreels — Movie discovery</title>
+    <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="assets/serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="data/catalog.js"></script>
+    <script defer src="assets/poster-cache.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#explorer">Skip to movies</a>
+    <header class="masthead">
+      <div class="wrap head-inner">
+        <a class="brand" href="#discover" aria-label="Goodreels home"
+          ><img src="assets/mark.svg" width="36" height="36" alt="" /><span
+            >Goodreels<span class="brand-dot">.</span></span
+          ></a
+        >
+        <nav aria-label="Movie library">
+          <button class="nav-link active" data-view="discover">
+            <i data-icon="compass"></i>Discover
+          </button>
+          <button class="nav-link" data-view="watchlist">
+            <i data-icon="bookmark"></i>Watchlist<span id="watch-count"></span>
+          </button>
+          <button class="nav-link" data-view="seen">
+            <i data-icon="eye"></i>Seen<span id="seen-count"></span>
+          </button>
+        </nav>
+        <label class="search"
+          ><i data-icon="search"></i
+          ><input
+            type="search"
+            id="search"
+            aria-label="Search movies"
+            placeholder="Search movies…"
+            autocomplete="off"
+          /><kbd>/</kbd></label
+        >
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="explorer" aria-labelledby="section-title">
+        <div class="section-top">
+          <div class="title-group">
+            <div class="shelf-heading">
+              <h1 id="section-title" tabindex="-1">Movie explorer</h1>
+              <label class="year-picker"><span id="year-picker-label">All years</span><i data-icon="chevron"></i>
+                <select id="release-year" aria-label="Release year">
+                  <option value="">All years</option>
+                  <option id="year-range-caption" value="active" disabled hidden></option>
+                  <option value="range">Custom range…</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="year-filter" role="group" aria-label="Browse by release year">
+            <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year" hidden><i data-icon="back"></i></button>
+            <button type="button" class="year-step" data-year-step="1" aria-label="Next year" hidden><i data-icon="forward"></i></button>
+          </div>
+        </div>
+        <div class="shelf-toolbar">
+          <p id="filter-summary"></p>
+          <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
+        </div>
+        <div id="movies" class="movie-grid"></div>
+        <div id="empty" class="empty" hidden></div>
+        <div class="shelf-footer">
+          <span id="movie-count" aria-live="polite" aria-atomic="true"></span>
+          <label class="sort-picker"><i data-icon="sort"></i><select id="sort" aria-label="Sort movies">
+              <option value="popular">Popular</option>
+              <option value="audience-count" title="Largest reported audience count first. Ranges use their lower bound.">Most audience ratings</option>
+              <option value="critic-count">Most critic reviews</option>
+              <option value="score">Highest score</option>
+              <option value="newest">Newest</option>
+              <option value="title">Title A–Z</option></select><i data-icon="chevron"></i></label>
+        </div>
+        <div class="more-wrap" id="more-wrap" hidden>
+          <button id="more" class="secondary-button">Load more movies</button
+          ><span id="progress"></span>
+        </div>
+        <div id="year-footer" class="year-footer" role="group" aria-label="Browse another release year" hidden>
+          <button type="button" class="secondary-button" data-year-step="-1"><i data-icon="back"></i><span></span></button>
+          <strong id="year-footer-caption"></strong>
+          <button type="button" class="secondary-button" data-year-step="1"><span></span><i data-icon="forward"></i></button>
+        </div>
+      </section>
+      <footer>
+        <span class="footer-brand">Goodreels<span>.</span></span>
+        <p>
+          U.S. streaming availability via
+          <a
+            href="https://www.justwatch.com/us"
+            target="_blank"
+            rel="noopener noreferrer"
+            >JustWatch</a
+          >
+        </p>
+        <button id="catalog-info"><i data-icon="info"></i>Catalog info</button>
+      </footer>
+    </main>
+    <dialog id="filters-dialog" aria-labelledby="filters-title">
+      <h2 id="filters-title">Filters</h2>
+      <button type="button" class="dialog-close" aria-label="Close filters"><i data-icon="close"></i></button>
+      <div class="filter-fields">
+        <label>Score source<select id="score-source">
+          <option value="tomatometer">Tomatometer</option>
+          <option value="popcornmeter">Popcornmeter</option>
+          <option value="both">Both meters</option>
+        </select></label>
+        <label>Minimum score<select id="minimum-score">
+          <option value="81">Over 80%</option><option value="90">90% and up</option>
+        </select></label>
+        <label>Minimum critic reviews<select id="review-count" data-count-for="tomatometer"></select></label>
+        <label>Minimum audience ratings<select data-count-for="popcornmeter"></select></label>
+        <label>Streaming service<select id="service"><option value="">All services</option></select></label>
+        <label>Genre<select id="genre"><option value="">All genres</option></select></label>
+        <label>Film length<select id="runtime" aria-label="Film length">
+                <option value="">Any runtime</option>
+                <option value="under90">Under 90 min</option>
+                <option value="under120">Under 2 hours</option>
+                <option value="under150">Under 2½ hours</option>
+                <option value="120plus">2 hours or more</option>
+                <option value="180plus">3 hours or more</option>
+              </select></label>
+        <label>Sort by<select id="filter-sort"></select></label>
+      </div>
+      <div class="filter-options">
+        <label id="unseen-control"><input type="checkbox" id="unseen" checked>Unseen only</label>
+        <label class="paid-filter"><input type="checkbox" id="include-paid">Include rentals and purchases</label>
+      </div>
+      <div class="filter-actions"><button id="show-results" type="button" class="primary-button">Show movies</button></div>
+    </dialog>
+    <dialog id="year-dialog" aria-labelledby="year-dialog-title">
+      <h2 id="year-dialog-title">Custom year range</h2>
+      <button type="button" class="dialog-close" aria-label="Close year range"><i data-icon="close"></i></button>
+      <form
+        id="year-form"
+        aria-label="Release year range"
+        novalidate
+      >
+        <div class="year-fields">
+          <label
+            >From<input
+              id="year-from"
+              type="text"
+              inputmode="numeric"
+              placeholder="Any"
+              autocomplete="off"
+              aria-describedby="year-error"
+          /></label>
+          <label
+            >Through<input
+              id="year-through"
+              type="text"
+              inputmode="numeric"
+              placeholder="Any"
+              autocomplete="off"
+              aria-describedby="year-error"
+          /></label>
+        </div>
+        <p id="year-error" role="alert" hidden></p>
+        <div class="year-presets">
+          <button class="score-btn" type="button" data-through="2009">
+            Before 2010
+          </button>
+          <button
+            class="score-btn"
+            type="button"
+            data-from="2020"
+            data-through="2025"
+          >
+            2020–2025
+          </button>
+        </div>
+        <div class="year-actions">
+          <button type="button" id="clear-years">Clear</button
+          ><button class="primary-button" type="submit">Apply</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="dialog">
+      <button class="dialog-close" aria-label="Close dialog">
+        <i data-icon="close"></i>
+      </button>
+      <div id="dialog-body"></div>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <noscript>Please enable JavaScript to browse the movie catalog.</noscript>
+  </body>
+</html>
