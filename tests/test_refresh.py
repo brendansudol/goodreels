@@ -177,6 +177,28 @@ class Scores(unittest.TestCase):
                 self.assertNotIn("rtScorecard",m)
                 self.assertIsNone(m["rtPath"])
 
+    def test_cold_rebuild_keeps_wrong_editions_out_until_rechecked(self):
+        path = "/m/example"
+        movie = film()
+        ids = {path: movie["imdbId"]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(rt.time, "sleep"):
+            with patch.object(rt, "fetch_scorecard", return_value=primary(year=1980)):
+                rt.add_review_counts({"tm1":movie}, ids, [], limit=1,
+                                     cache_path=Path(directory)/"first", path_index={})
+            self.assertIsNone(movie["rtPath"])
+            rebuilt = film()
+            rt.add_review_counts({"tm1":rebuilt}, ids, [movie], limit=0,
+                                 cache_path=Path(directory)/"cold", path_index={})
+            self.assertIsNone(rebuilt["audience"])
+            self.assertEqual(rebuilt["rtRejectedPage"], movie["rtRejectedPage"])
+            rebuilt["rtRejectedPage"]["checked"] = "2020-01-01"
+            corrected = film()
+            with patch.object(rt, "fetch_scorecard", return_value=primary()):
+                rt.add_review_counts({"tm1":corrected}, ids, [rebuilt], limit=1,
+                                     cache_path=Path(directory)/"cold", path_index={})
+            self.assertEqual(corrected["rtScorecard"]["criticReviews"], 41)
+            self.assertNotIn("rtRejectedPage", corrected)
+
     def test_archives_cannot_resurrect_a_hidden_score_or_migrate_to_another_edition(self):
         old=film(archivedCounts={"audience":{"score":95,"count":200,"date":"2020-10-31","source":"2020 archive"}})
         m=film(year=2018)

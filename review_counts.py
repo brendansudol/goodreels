@@ -285,7 +285,9 @@ def scheduled_pages(jobs, cache):
         due, record = cache.get(path, ("", None))
         checked = max((m.get("rtScorecard", {}).get("checked", "") for m in movies
                        if m.get("rtPath") == path), default="")
-        checked = max(checked, (record or {}).get("checked", ""))
+        rejected = max((m["rtRejectedPage"]["checked"] for m in movies
+                        if m.get("rtRejectedPage", {}).get("path") == path), default="")
+        checked = max(checked, rejected, (record or {}).get("checked", ""))
         if due or checked:
             repeats.append((checked or due, rank, path))
         else:
@@ -375,6 +377,7 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
         canonical = record.get("canonicalPath", path)
         if confirmed(movie, path, record, paths.get(movie["id"]), identities, reviewed.get(movie["id"])):
             movie["rtPath"] = canonical
+            movie.pop("rtRejectedPage", None)
             apply_scorecard(movie, record)
             corrections = reviewed.get(movie["id"], {})
             for field in ("year", "minutes"):
@@ -384,6 +387,7 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             return True
         elif movie.get("rtPath") == path:
             clear_match(movie)
+            movie["rtRejectedPage"] = {"path": path, "checked": record["checked"]}
             resolved.pop(movie["id"], None)
         return False
 
@@ -409,14 +413,23 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             if path and not obvious_conflict:
                 m["rtPath"] = path
             known = cache.get(path, ("", None))[1]
+            # A runner can lose its SQLite cache between weekly builds. Keep a
+            # ruled-out match from reattaching scores from the discovery feed.
+            rejected = old.get("rtRejectedPage", {})
+            if (rejected.get("path") == path and path and m["id"] not in reviewed
+                    and all(m.get(k) == old.get(k) for k in ("title", "year", "minutes", "directors"))
+                    and (not known or known["checked"] < rejected["checked"])):
+                known = {"unavailable": True, "checked": rejected["checked"]}
             probes = [path] if path else []
-            if not path or obvious_conflict or (path in cache and (not known or not confirmed(
-                    m, path, known, paths.get(m["id"]), identities, reviewed.get(m["id"])))):
+            if (not path or obvious_conflict or (path in cache and not known) or
+                    (known and not confirmed(m, path, known, paths.get(m["id"]), identities, reviewed.get(m["id"])))):
                 probes.extend(p for p in candidate_paths(m, path_index) if p != path)
             for probe in probes:
                 if identities.get(probe) not in (None, m.get("imdbId")) and m["id"] not in reviewed:
                     continue
                 due, record = cache.get(probe, ("", None))
+                if probe == path:
+                    record = known
                 saved = old.get("rtScorecard") if old.get("rtPath") == probe else None
                 if saved and (not record or saved["checked"] > record["checked"]):
                     record = saved
