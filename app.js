@@ -16,11 +16,11 @@
   };
   const meters = {
     tomatometer: {
-      label: "Tomatometer", field: "score", icon: "tomato", title: "Rotten Tomatoes critics’ score",
+      label: "Tomatometer", group: "Critics", field: "score", icon: "tomato", title: "Rotten Tomatoes critics’ score",
       unit: "critic reviews", countField: "criticReviews", param: "criticMin", defaultCount: 40, cutoffs: [0, 40, 100],
     },
     popcornmeter: {
-      label: "Popcornmeter", field: "audience", icon: "popcorn", title: "Rotten Tomatoes audience score",
+      label: "Popcornmeter", group: "Audience", field: "audience", icon: "popcorn", title: "Rotten Tomatoes audience score",
       unit: "audience ratings", countField: "audienceCountMin", param: "audienceMin", defaultCount: 50, cutoffs: [0, 50, 100, 500],
     },
   };
@@ -253,22 +253,12 @@
     const year = archived ? ` (${archived.date.slice(0, 4)})` : "";
     return `${fmt(n)} ${unit}${n === 1 ? "" : "s"}${year}`;
   }
-  function score(m, meter, compact = false) {
+  function cardScore(m, meter) {
     const value = rating(m, meter);
     const percentage = Number.isInteger(value) ? value + "%" : "";
-    if (!compact && !percentage) return "";
-    const { label, icon: symbol, title } = meters[meter];
-    const mark = icon(symbol) + (percentage || "—");
-    if (compact) {
-      const description = title + " " + (percentage || "unavailable");
-      return `<span class="score" role="img" aria-label="${esc(description)}" title="${esc(description)}">${mark}</span>`;
-    }
-    const count = countLabel(m, meter);
-    const archived = m.archivedCounts?.[meters[meter].field];
-    const source = archived ? "Count recorded " + archived.date + " · " + archived.source
-      : m.rtScorecard?.checked ? "Scorecard checked " + m.rtScorecard.checked + " UTC" : "";
-    const description = label + " " + percentage + ", " + count;
-    return `<span class="score-with-count" title="${esc([description, source].filter(Boolean).join(". "))}" aria-label="${esc(description)}"><span class="score">${mark}</span><span class="review-count">${esc(count)}</span></span>`;
+    const { icon: symbol, title } = meters[meter];
+    const description = title + " " + (percentage || "unavailable");
+    return `<span class="score" role="img" aria-label="${esc(description)}" title="${esc(description)}">${icon(symbol)}${percentage || "—"}</span>`;
   }
   const providerDot = (name) =>
     `<span class="provider-dot" aria-hidden="true" style="--provider:${
@@ -284,7 +274,7 @@
           ${posterTag(m)}
           <span class="card-overlay">
             <span class="card-title" id="card-title-${id}" title="${title}">${title}</span>
-            <span class="card-scores" id="card-scores-${id}">${meterGroups.both.map((meter) => score(m, meter, true)).join("")}</span>
+            <span class="card-scores" id="card-scores-${id}">${meterGroups.both.map((meter) => cardScore(m, meter)).join("")}</span>
           </span>
         </button>
       </h2>
@@ -531,11 +521,15 @@
         : `${message} for this session. Browser storage is unavailable.`
     );
     render();
-    if (detailId === id && dialog.open) showDetails(m);
+    if (detailId === id && dialog.open) updateDetailActions(row);
   }
   function showDialog(name) {
+    dialog.classList.toggle("movie-dialog", detailId !== null);
     dialog.setAttribute("aria-label", name);
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      dialog.showModal();
+      dialogBody.scrollTop = 0;
+    }
   }
   const dollars = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -562,88 +556,85 @@
       name
     )}${esc(name)}</span><span>${links.join("")}</span></div>`;
   }
+  function detailRating(m, meter) {
+    const { group, label, icon: symbol, field } = meters[meter];
+    const value = rating(m, meter);
+    const count = countLabel(m, meter);
+    const archived = m.archivedCounts?.[field];
+    const source = archived ? "Count recorded " + archived.date + " · " + archived.source
+      : m.rtScorecard?.checked ? "Scorecard checked " + m.rtScorecard.checked + " UTC" : "";
+    const percentage = Number.isInteger(value) ? `${value}<small>%</small>` : '<span class="unavailable-score">Score unavailable</span>';
+    return `<div class="detail-rating" title="${esc([label, source].filter(Boolean).join(". "))}">
+      <dt>${icon(symbol)}${group}</dt>
+      <dd class="detail-score">${percentage}</dd>
+      <dd class="review-count">${esc(count)}</dd>
+    </div>`;
+  }
+  function viewingOptions(m, current) {
+    const services = current ? Object.entries(m.services || {}) : [];
+    const stores = current && state.includePaid ? Object.entries(m.stores || {}) : [];
+    const subscriptions = services.map(([name, url]) => {
+      const edition = m.editionInfo?.offers?.[name]?.stream;
+      const label = [name, edition].filter(Boolean).join(" · ");
+      return `<div class="subscription-row"><a class="subscription-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+        ${providerDot(name)}${esc(label)}</a><span>Subscription</span></div>`;
+    }).join("");
+    const paid = stores.length ? `<details class="rental-options"${services.length ? "" : " open"}>
+      <summary>Rent or buy ${icon("chevron")}</summary>
+      ${stores.map(entry => storeRow(entry, m.editionInfo?.offers)).join("")}
+    </details>` : "";
+    const unavailable = !services.length && !stores.length ? '<p class="source-note">No current U.S. listing for the selected viewing options.</p>' : "";
+    return `<details class="watch-options" open><summary>Where to watch ${icon("chevron")}</summary>
+      ${subscriptions}${paid}${unavailable}</details>`;
+  }
+  function updateDetailActions(row) {
+    const seen = dialogBody.querySelector('[data-action="seen"]');
+    const saved = dialogBody.querySelector('[data-action="saved"]');
+    seen.setAttribute("aria-pressed", String(!!row.seen));
+    seen.innerHTML = icon(row.seen ? "check" : "eye") + (row.seen ? "Seen · mark unseen" : "Mark as seen");
+    saved.setAttribute("aria-pressed", String(!!row.saved));
+    saved.innerHTML = icon(row.saved ? "saved" : "bookmark") + (row.saved ? "Remove from watchlist" : "Add to watchlist");
+  }
   function showDetails(m) {
     detailId = m.id;
     const row = library.get(m.id) || {};
     const current = moviesById.has(m.id);
-    const links = current ? Object.entries(m.services) : [];
-    const services = links
-      .map(
-        ([name, url]) =>
-          `<a class="service-link" href="${esc(
-            url
-          )}" target="_blank" rel="noopener noreferrer">${providerDot(
-            name
-          )}${esc([name, m.editionInfo?.offers?.[name]?.stream].filter(Boolean).join(" · "))}</a>`
-      )
-      .join("");
-    const stores =
-      current && state.includePaid
-        ? Object.entries(m.stores || {})
-            .map((entry) => storeRow(entry, m.editionInfo?.offers))
-            .join("")
-        : "";
+    const title = displayTitle(m);
+    const meta = [m.year, m.minutes > 0 && runtime(m.minutes)].filter(Boolean).map(esc).join(" · ");
+    const genres = [m.rating, ...(m.genres || [])].filter(Boolean).map(esc).join(" · ");
+    const asOf = current ? catalog.offersUpdated || catalog.updated : row.asOf;
     const rt = /^\/m\/[a-zA-Z0-9_-]+$/.test(m.rtPath)
       ? "https://www.rottentomatoes.com" + m.rtPath
       : "https://www.rottentomatoes.com/search?search=" + encodeURIComponent(m.title);
     const detailMeters = state.meter === "popcornmeter" ? ["popcornmeter", "tomatometer"] : meterGroups.both;
-    const ratings = detailMeters.map((meter) => {
-      const value = score(m, meter) || `<span class="score-with-count"><span>Score unavailable</span><span class="review-count">${esc(countLabel(m, meter))}</span></span>`;
-      return `<div class="detail-rating">${value}<strong>${meters[meter].label}</strong></div>`;
-    })
-      .join("");
     dialogBody.innerHTML = `<div data-id="${esc(m.id)}">
-        <div class="detail-layout"><div class="detail-art">${posterTag(
-          m,
-          false
-        )}</div>
-        <div class="detail-copy"><h2>${esc(
-          displayTitle(m)
-        )}</h2>${displayTitle(m) !== m.title ? `<p class="detail-genres">Also listed as ${esc(m.title)}</p>` : ""}<div class="detail-meta">${[
-      m.year,
-      m.minutes && runtime(m.minutes),
-      m.rating,
-    ]
-      .filter(Boolean)
-      .map(esc)
-      .join(" · ")}</div>
-        <p class="detail-genres">${m.genres.map(esc).join(" · ")}</p>
-        ${ratings}</div></div>
+      <div class="detail-layout">
+        <header class="detail-art">
+          ${posterTag(m, false)}
+          <div class="detail-heading"><h2>${esc(title)}</h2>${meta ? `<p class="detail-meta">${meta}</p>` : ""}</div>
+        </header>
+        <div class="detail-panel">
+          <h3 class="ratings-label">Rotten Tomatoes</h3>
+          <dl class="detail-ratings">${detailMeters.map(meter => detailRating(m, meter)).join("")}</dl>
+          ${viewingOptions(m, current)}
+          <div class="detail-actions">
+            <button type="button" class="primary-button" data-action="seen"></button>
+            <button type="button" class="secondary-button" data-action="saved"></button>
+          </div>
+        </div>
+      </div>
+      <details class="detail-about">
+        <summary>About this movie ${icon("chevron")}</summary>
+        ${title !== m.title ? `<p class="detail-genres">Also listed as ${esc(m.title)}</p>` : ""}
+        ${genres ? `<p class="detail-genres">${genres}</p>` : ""}
+        ${m.description ? `<p class="detail-description">${esc(m.description)}</p>` : ""}
         ${current && m.editionInfo?.note ? `<p class="source-note">${esc(m.editionInfo.note)}</p>` : ""}
-        ${
-          m.description
-            ? `<p class="detail-description">${esc(m.description)}</p>`
-            : ""
-        }
-        <div class="detail-actions"><button class="primary-button" data-action="seen" aria-pressed="${!!row.seen}">${icon(
-      row.seen ? "check" : "eye"
-    )}${row.seen ? "Seen · mark unseen" : "Mark as seen"}</button>
-        <button class="secondary-button" data-action="saved" aria-pressed="${!!row.saved}">${icon(
-      row.saved ? "saved" : "bookmark"
-    )}${row.saved ? "Remove from watchlist" : "Add to watchlist"}</button></div>
-        ${
-          services
-            ? `<div class="watch-options"><h3>Stream with a subscription</h3>${services}</div>`
-            : ""
-        }
-        ${
-          stores
-            ? `<div class="watch-options"><h3>Rent or buy</h3>${stores}</div>`
-            : ""
-        }
-        ${
-          !services && !stores
-            ? '<p class="source-note">No current U.S. listing for the selected viewing options.</p>'
-            : ""
-        }
-        <p class="source-note">U.S. listings via <a href="https://www.justwatch.com${esc(
-          m.path
-        )}" target="_blank" rel="noopener noreferrer">JustWatch</a> · ${date(
-      current ? catalog.offersUpdated || catalog.updated : row.asOf
-    )}. ${m.yearSource === "Rotten Tomatoes" ? "Release year from the matched Rotten Tomatoes scorecard. " : ""}<a href="${esc(
-      rt
-    )}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a></p></div>`;
-    showDialog(displayTitle(m));
+        <p class="source-note">U.S. listings via <a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>${asOf ? " · " + esc(date(asOf)) : ""}.
+        ${m.yearSource === "Rotten Tomatoes" ? "Release year from the matched Rotten Tomatoes scorecard. " : ""}
+        <a href="${esc(rt)}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a></p>
+      </details></div>`;
+    updateDetailActions(row);
+    showDialog(title);
   }
   function goTo(view) {
     const url = new URL(location.href);
@@ -700,7 +691,8 @@
     });
   }
   dialog.addEventListener("close", () => {
-    if (detailId && document.activeElement === document.body) {
+    if (dialog.open) return;
+    if (detailId) {
       const shelf = $("#movies");
       const original = shelf.querySelector(`[data-id="${CSS.escape(detailId)}"]`);
       const neighbor = shelf.children[Math.min(detailPosition, shelf.children.length - 1)];
@@ -919,8 +911,12 @@
     if (event.key === null || event.key.startsWith(keyPrefix)) {
       readLibrary();
       render();
-      if (detailId && dialog.open && movieById(detailId))
-        showDetails(movieById(detailId));
+      if (detailId && dialog.open) {
+        const row = library.get(detailId);
+        if (row && !moviesById.has(detailId) && event.key === keyPrefix + detailId)
+          showDetails(row.movie);
+        else updateDetailActions(row || {});
+      }
     }
   });
   const options = (selector, arr) =>
