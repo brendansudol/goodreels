@@ -32,6 +32,48 @@ def card(**changes):
 
 
 class ScorecardProductTests(unittest.TestCase):
+    def test_reviewed_wrong_film_cannot_return_from_search_cache_or_redirect(self):
+        movie = film()
+        rejected = {"example": {"imdbId": movie["imdbId"], "listingPath": movie["path"], "rtPaths": [PATH]}}
+        record = card(rtPath=PATH)
+        index = ScoreIndex()
+        index.update([record])
+        with patch.object(rt, "rejection_index", return_value=rejected):
+            self.assertIsNone(index.match(movie, PATH, {PATH: movie["imdbId"]}, {}, None))
+            self.assertFalse(rt.confirmed(movie, "/m/redirect", dict(record, canonicalPath=PATH), PATH, {}))
+            self.assertTrue(rt.confirmed(film(imdbId="different"), PATH, record, PATH, {}))
+            self.assertTrue(rt.confirmed(movie, "/m/right", record, "/m/right", {}))
+            old = dict(movie, rtPath=PATH, rtScorecard=record, score=99, audience=98)
+            rebuilt = dict(old)
+            with tempfile.TemporaryDirectory() as folder:
+                rt.add_review_counts({"example": rebuilt}, {PATH: movie["imdbId"]}, [old], 0,
+                                     Path(folder) / "cache", {}, nominated_paths={"example": PATH})
+            self.assertNotIn("rtScorecard", rebuilt)
+            self.assertIsNone(rebuilt["audience"])
+
+    def test_reviewed_film_title_is_rechecked_when_a_page_changes(self):
+        fix = {"rtPath": PATH, "rtYear": 2019, "rtTitle": "Waves"}
+        self.assertTrue(rt.confirmed(film(), PATH, card(), None, {}, fix))
+        self.assertFalse(rt.confirmed(film(), PATH, card(title="Another Film"), None, {}, fix))
+
+    def test_rejection_of_a_shortened_cut_does_not_block_a_new_product(self):
+        m = film()
+        rule = {"example": {"imdbId": m["imdbId"], "listingPath": m["path"], "rtPaths": [PATH],
+                            "onlyProducts": ["tvs.sbd.9001:" + SKU]}}
+        with patch.object(rt, "rejection_index", return_value=rule):
+            self.assertIn(PATH, rt.rejected_paths(m))
+            m["services"]["Netflix"] = "https://www.netflix.com/title/12345"
+            self.assertNotIn(PATH, rt.rejected_paths(m))
+
+    def test_subscription_guards_identify_a_specific_video(self):
+        asset = "3a069b2a-1e53-4b97-bdef-a841a0b407fa"
+        token = "CU_Lh470qvyFc1_pqxIamna8u5C_zFA8"
+        self.assertEqual(rt.offer_product("https://www.hulu.com/watch/" + asset), "hulu:" + asset)
+        self.assertEqual(rt.offer_product("https://play.hbomax.com/video/watch/" + asset), "hbo-video:" + asset)
+        self.assertEqual(rt.offer_product("https://www.paramountplus.com/movies/omoiyari/" + token), "paramount:" + token)
+        self.assertIsNone(rt.offer_product("https://www.hulu.com/search"))
+        self.assertIsNone(rt.offer_product("https://www.paramountplus.com/movies/"))
+
     def test_edition_labels_follow_the_exact_offer_and_disappear_when_a_required_product_leaves(self):
         offers = {"rent": {"url": "https://athome.fandango.com/content/browse/details/Film/40326"},
                   "buy": {"url": "https://athome.fandango.com/content/browse/details/Film-Extended/201683"}}

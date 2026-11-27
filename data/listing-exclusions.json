@@ -1,0 +1,150 @@
+{
+  "tm62204": {
+    "imdbId": "tt0045251",
+    "listingPath": "/us/movie/the-tragedy-of-othello-the-moor-of-venice",
+    "rtPaths": [
+      "/m/othello_1955"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://athome.fandango.com/content/browse/details/Othello/943"
+  },
+  "tm45294": {
+    "imdbId": "tt0052654",
+    "listingPath": "/us/movie/the-bridge-1959",
+    "rtPaths": [
+      "/m/the_bridge_1959"
+    ],
+    "evidence": "https://tv.apple.com/us/movie/the-bridge/umc.cmc.gx094qt78jj493rbhxpt5zic"
+  },
+  "tm71006": {
+    "imdbId": "tt0057202",
+    "listingPath": "/us/movie/le-joli-mai",
+    "excludedProducts": [
+      "959280"
+    ],
+    "evidence": "https://www.primevideo.com/detail/amzn1.dv.gti.4aa9f77c-5990-fdcd-0763-281d18650c67"
+  },
+  "tm108895": {
+    "imdbId": "tt0346952",
+    "listingPath": "/us/movie/an-evening-with-kevin-smith-across-the-usa",
+    "rtPaths": [
+      "/m/an-evening-with-kevin-smith"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.amazon.com/gp/video/detail/amzn1.dv.gti.04a9f74f-eeb7-7ffe-379e-dba8e56eda0f"
+  },
+  "tm25842": {
+    "imdbId": "tt0492472",
+    "listingPath": "/us/movie/a-lion-in-the-house",
+    "excludedProducts": [
+      "tvs.sbd.9001:655412519"
+    ],
+    "evidence": "https://www.netflix.com/title/81284341"
+  },
+  "tm32503": {
+    "imdbId": "tt0455822",
+    "listingPath": "/us/movie/unconscious-2006",
+    "rtPaths": [
+      "/m/1163536-unconscious"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.amazon.com/gp/video/detail/amzn1.dv.gti.9460d422-c384-4680-a967-ac1e7cad1c90"
+  },
+  "tm1132033": {
+    "imdbId": "tt3951166",
+    "listingPath": "/us/movie/stay-awake-2015",
+    "rtPaths": [
+      "/m/stay_awake_2022"
+    ],
+    "excludedProducts": [
+      "amzn1.dv.gti.4449a259-0da7-44fd-8a24-ec762bb0948f"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.berlinale.de/en/2015/programme/201504884.html"
+  },
+  "tm271956": {
+    "imdbId": "tt9047474",
+    "listingPath": "/us/movie/la-flor",
+    "excludedProducts": [
+      "amzn1.dv.gti.24bc50b9-7cd2-c4d1-d7c1-3e5c56088050",
+      "tvs.sbd.9001:1512928808",
+      "tvs.sbd.9001:1519922129",
+      "tvs.sbd.9001:1510075593"
+    ],
+    "evidence": "https://grasshopperfilm.com/film/la-flor/"
+  },
+  "tm157943": {
+    "imdbId": null,
+    "listingPath": "/us/movie/the-story-of-film-an-odyssey",
+    "rtPaths": [
+      "/m/the_story_of_film_an_odyssey_2012",
+      "/m/the_story_of_film_a_new_generation"
+    ],
+    "excludedProducts": [
+      "388017",
+      "388019",
+      "388021",
+      "388023",
+      "388025",
+      "388027",
+      "tvs.sbd.9001:575015966",
+      "tvs.sbd.9001:575729321",
+      "tvs.sbd.9001:575994796",
+      "tvs.sbd.9001:576214457",
+      "tvs.sbd.9001:576216083"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.musicboxfilms.com/film/the-complete-story-of-film/"
+  },
+  "tm890235": {
+    "imdbId": null,
+    "listingPath": "/us/movie/the-bridge-1958",
+    "rtPaths": [
+      "/m/the_bridge_1959"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://athome.fandango.com/content/browse/details/The-Bridge-Die-Brucke-/113677"
+  },
+  "tm134236": {
+    "imdbId": "tt1071951",
+    "listingPath": "/us/movie/one-minute-to-nine",
+    "rtPaths": [
+      "/m/one_minute_to_nine"
+    ],
+    "onlyProducts": [
+      "tvs.sbd.9001:1212706047"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.filmsalescorp.com/one-minute-to-nine"
+  },
+  "tm1216217": {
+    "imdbId": null,
+    "listingPath": "/us/movie/indestructible-2008",
+    "rtPaths": [
+      "/m/indestructible"
+    ],
+    "onlyProducts": [
+      "amzn1.dv.gti.80b02b7e-6287-37b4-f2ce-1c8e740bb81d",
+      "tvs.sbd.9001:1281574919"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://itunes.apple.com/us/movie/indestructible/id1281574919"
+  },
+  "tm245293": {
+    "imdbId": "tt4990516",
+    "listingPath": "/us/movie/you-are-my-sunday",
+    "excludedProducts": [
+      "hulu:3a069b2a-1e53-4b97-bdef-a841a0b407fa"
+    ],
+    "evidence": "https://www.iaac.us/NYIFF2017/schedule.htm"
+  },
+  "tm26031": {
+    "imdbId": "tt0910873",
+    "listingPath": "/us/movie/an-evening-with-kevin-smith-2-evening-harder",
+    "rtPaths": [
+      "/m/an-evening-with-kevin-smith"
+    ],
+    "ignoreListingScore": true,
+    "evidence": "https://www.justwatch.com/us/movie/an-evening-with-kevin-smith-2-evening-harder"
+  }
+}

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from refresh_catalog import apple_prices, movie
+from refresh_catalog import apple_prices, combine_reviewed_editions, movie
 
 
 WRONG_APPLE = ("https://tv.apple.com/us/movie/the-little-prince-the-planet-of-the-bubble-gob/"
@@ -30,6 +30,39 @@ def listing(*paid, subscriptions=(), listing_id="tm143992", imdb="tt1754656"):
 
 
 class OfferProductTests(unittest.TestCase):
+    def test_narrated_gold_rush_offer_is_retained_without_counting_the_film_twice(self):
+        from review_counts import reviewed_films
+        rule = reviewed_films()["tm407443"]
+        url = "https://athome.fandango.com/content/browse/details/The-Gold-Rush/3576294"
+        offer = {"rent": {"url": url, "price": 5.99}}
+        edition = {"id": "tm407443", "imdbId": rule["imdbId"], "path": rule["listingPath"],
+                   "title": rule["listingTitle"], "year": 1942, "minutes": 72,
+                   "services": {}, "stores": {"Fandango at Home": offer}}
+        card = {"title": "The Gold Rush", "year": 1925, "minutes": 82, "score": 98, "audience": 93}
+        main = {"id": rule["editionOf"], "rtPath": rule["rtPath"], "rtScorecard": card, "stores": {}}
+        shelf = {main["id"]: main, edition["id"]: dict(edition)}
+        combine_reviewed_editions(shelf, [], {edition["id"]: edition})
+        self.assertEqual(list(shelf), [main["id"]])
+        self.assertEqual(main["stores"]["Fandango at Home"], offer)
+        shelf = {}
+        combine_reviewed_editions(shelf, [main], {edition["id"]: dict(edition)})
+        self.assertEqual(shelf[edition["id"]]["rtScorecard"], card)
+        self.assertEqual(shelf[edition["id"]]["year"], 1942)
+        shelf = {}
+        combine_reviewed_editions(shelf, [main], {edition["id"]: {**edition, "stores": {}}})
+        self.assertEqual(shelf, {})
+
+    def test_wrong_compilation_score_never_seeds_the_shelf(self):
+        node = listing(offer("amz", AMAZON), listing_id="bundle")
+        rule = {"imdbId": "tt1754656", "listingPath": node["content"]["fullPath"],
+                "rtPaths": ["/m/part_one"], "ignoreListingScore": True}
+        with patch("review_counts.rejection_index", return_value={"bundle": rule}):
+            self.assertIsNone(movie(node, {"rtPath": "/m/part_one", "score": 99, "audience": 98}))
+            self.assertIsNone(movie(node, allow_unrated=True)["score"])
+            correct = movie(node, {"rtPath": "/m/whole", "audience": 95})
+            self.assertEqual(correct["audience"], 95)
+            self.assertIsNone(correct["score"])
+
     def test_namesakes_remove_only_the_wrong_apple_sku(self):
         for listing_id, imdb, sku in (("tm33538", "tt1369604", "963807341"),
                                      ("tm198216", "tt2947064", "1145540311")):

@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 
-from review_counts import confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys, normalized
+from review_counts import confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys, normalized, rejected_paths
 
 
 class ScoreIndex:
@@ -29,7 +29,10 @@ class ScoreIndex:
         for name in name_keys(movie):
             paths.extend(sorted(self.names.get(name, ())))
         matches, disputed = [], []
+        blocked = rejected_paths(movie)
         for path in dict.fromkeys(paths):
+            if path in blocked:
+                continue
             hit = self.rows.get(path)
             if hit and confirmed(movie, path, hit, primary, identities, correction):
                 if correction or path == primary:
@@ -109,7 +112,7 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
             prior = saved.get(movie_id, {})
             prior_card = prior.get('rtScorecard', {})
             same_listing = prior.get('imdbId') == m.get('imdbId') and prior.get('path') == m.get('path')
-            if (not card and prior.get('rtPath') and same_listing
+            if (not card and prior.get('rtPath') and same_listing and prior['rtPath'] not in rejected_paths(m)
                     and max(prior_card.get('score') or 0, prior_card.get('audience') or 0) > 80):
                 # Keep an independently verified film in the queue while the
                 # offer remains live, even if both discovery indexes drop it.

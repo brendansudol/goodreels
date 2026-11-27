@@ -30,6 +30,8 @@ Rotten Tomatoes’ public movie search supplies candidate film pages. The refres
 
 The weekly workflow budgets up to 1,500 individual scorecard requests. Half go to catalog upkeep, including missing counts, and half to discovery across release years. Discovery checks new candidates and rotates through other offered films. The workflow reports how many offers it screened, how many possible two-meter matches still need verification, and how many default-filter titles entered or left each shelf. It records whether departures came from offer, score, or review-count changes. A separate weekly check compares Apple Store products for dual-90% default-count films and a rotating sample from other release years. Each workflow run includes the flagged retailer links for review. Each detailed scorecard has its own check date. To run an additional discovery pass for one release year, use `python3 refresh_catalog.py --discovery-year 2022`. [All-years coverage audit](docs/all-years-coverage.html) · [Initial 2022 comparison](docs/2022-coverage.html)
 
+The weekly refresh rechecks reviewed matches against the film page and the specific U.S. product used to identify the edition. It skips documented wrong-film links and incomplete bundles. When two listings share a film scorecard, a verified reissue can contribute its current rental or purchase offer to the existing film. [Decisions and sources for the 122 uncertain matches](docs/uncertain-matches.html)
+
 The shelf starts with the snapshot in `data/catalog.js`. Open **Catalog info** to check the dates for scores and U.S. listings. The local server also offers refresh controls. These commands work from the project folder.
 
 ```sh

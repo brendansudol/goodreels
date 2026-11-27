@@ -13,8 +13,9 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from audience_catalog import identities, rated_movies, read_json
 from audit_store_products import lookup_products
-from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, confirmed, film_paths,
-                           missing_qualifying_count, offer_product, reviewed_matches)
+from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
+                           apply_scorecard, confirmed, film_paths, missing_qualifying_count, offer_product,
+                           rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection)
 from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
                              undated_listings, source_totals, IncompleteInventory)
 from rt_search import MovieSearch
@@ -57,10 +58,14 @@ APPLE_PRODUCT_REPLACEMENTS = {
         "tvs.sbd.9001:1846493004": ("1849759567", "we-are-blood/umc.cmc.2ubuv53e8x3ed2l4za6mxjskd"),
     },
 }
-# Disney's U.S. movie page links the general release. JustWatch supplies a
-# separate Spanish-language edition for this particular subscription listing.
 SUBSCRIPTION_CORRECTIONS = {
+    # The old West Wing reunion watch URL returns a missing-video page on HBO Max.
+    ("tm945198", "tt13180026"): {
+        "HBO Max": ("hbo-video:df4189af-9cda-4bd0-baa3-df846a17f670",
+                    "https://play.hbomax.com/movie/4e90c6e5-bbc0-4508-8ff7-b43d15e5b39c"),
+    },
     ("tm1393336", "tt29355505"): {
+        # JustWatch links the Spanish-language edition. Disney's movie page links the U.S. general release.
         "Disney+": ("disney:4a68b063-099b-452f-b428-b9b42be79b35",
                     "https://www.disneyplus.com/browse/entity-c99203fc-eeff-4531-a35e-1f558bedce4f"),
     },
@@ -164,9 +169,19 @@ def store_offers(offers, excluded_products=(), replacements=None):
 
 def movie(node, audience=None, *, allow_unrated=False):
     content = node["content"]
+    imdb_id = (content["externalIds"] or {}).get("imdbId")
+    rejection = reviewed_rejection(node["id"], imdb_id, content["fullPath"])
+    if rejection.get("onlyProducts") and not applies_to_products(
+            rejection, (o["standardWebURL"] or "" for o in node["offers"] + node["paid"])):
+        rejection = {}
+    if audience and audience.get("rtPath") in rejection.get("rtPaths", ()):
+        audience = None
     score = content["scoring"]["tomatoMeter"]
+    if rejection.get("ignoreListingScore"):
+        score = None
     score = score if isinstance(score, int) and 0 <= score <= 100 else None
-    if score is None and audience:
+    from_browse = score is None and audience is not None and audience.get("score") is not None
+    if from_browse:
         score = audience.get("score")
     rt = audience or {}
     if not allow_unrated and max(score or 0, rt.get("score") or 0, rt.get("audience") or 0) <= 80:
@@ -175,14 +190,17 @@ def movie(node, audience=None, *, allow_unrated=False):
     streams = {}
     for name, codes in SERVICES.items():
         for code in codes:
-            if (urls.get(code) or "").startswith("https://"):
-                streams[name] = urls[code]
+            url = urls.get(code) or ""
+            if url.startswith("https://") and (not rejection.get("excludedProducts")
+                                               or offer_product(url) not in rejection["excludedProducts"]):
+                streams[name] = url
                 break
-    imdb_id = (content["externalIds"] or {}).get("imdbId")
     for name, (source_product, url) in SUBSCRIPTION_CORRECTIONS.get((node["id"], imdb_id), {}).items():
         if offer_product(streams.get(name, "")) == source_product:
             streams[name] = url
     excluded = EXCLUDED_PAID_PRODUCTS.get((node["id"], imdb_id), ())
+    if rejection.get("excludedProducts"):
+        excluded = set(excluded).union(rejection["excludedProducts"])
     paid = store_offers(node["paid"], excluded, APPLE_PRODUCT_REPLACEMENTS.get((node["id"], imdb_id)))
     if not (streams or paid):
         return None
@@ -206,7 +224,7 @@ def movie(node, audience=None, *, allow_unrated=False):
     item["directors"] = [c["name"] for c in content.get("credits", []) if c.get("name")]
     if audience:
         apply_browse(item, audience)
-        if content["scoring"]["tomatoMeter"] is None and score is not None:
+        if from_browse:
             item["criticFromBrowse"] = True
     return item
 
@@ -257,15 +275,22 @@ def discovery_groups(year=None):
     yield unknown
 
 
-def stage_offers(spool, discovery_year=None):
+def stage_offers(spool, discovery_year=None, editions=None):
     """Seed the shelf and retain the same verified offers for title discovery."""
     for attempt in range(2):
         spool.seek(0)
         spool.truncate()
         catalog = {}
+        tracked = {i for i, r in reviewed_films().items() if r.get("editionOf")} if editions is not None else set()
+        if editions is not None:
+            editions.clear()
         try:
             for nodes in discovery_groups():
                 for node in nodes:
+                    if node["id"] in tracked:
+                        listing = movie(node, allow_unrated=True)
+                        if listing:
+                            editions[node["id"]] = listing
                     item = movie(node)
                     if item:
                         catalog[item["id"]] = item
@@ -280,6 +305,55 @@ def stage_offers(spool, discovery_year=None):
         else:
             spool.seek(0)
             return catalog
+
+
+def combine_reviewed_editions(catalog, previous, editions):
+    """Keep live offers for a separately listed cut on the film's shared RT scorecard."""
+    saved = {m["id"]: m for m in previous}
+    for alias, rule in reviewed_matches(editions.values()).items():
+        parent = rule.get("editionOf")
+        if not parent:
+            continue
+        listing = editions[alias]
+        main = catalog.get(parent, {})
+        path = rule["rtPath"]
+        sources = (main, catalog.get(alias, {}), saved.get(parent, {}), saved.get(alias, {}))
+        cards = [m["rtScorecard"] for m in sources if m.get("rtPath") == path and m.get("rtScorecard")
+                 and confirmed(listing, path, m["rtScorecard"], None, {}, rule)]
+        if not cards:
+            continue
+        card = max(cards, key=lambda c: c.get("checked", ""))
+        rejections = (m.get("rtRejectedPage", {}) for m in (main, catalog.get(alias, {})))
+        if any(r.get("path") == path and r.get("checked", "") >= card.get("checked", "") for r in rejections):
+            continue
+        if main.get("rtPath") != path or not main.get("rtScorecard"):
+            # The reissue may be the only offered version this week.
+            if max(card.get("score") or 0, card.get("audience") or 0) > 80:
+                listing["rtPath"] = path
+                apply_scorecard(listing, card)
+                apply_edition_details(listing, rule)
+                for field in ("year", "minutes"):
+                    if field in rule:
+                        listing[field] = rule[field]
+                catalog[alias] = listing
+            continue
+        if card.get("checked", "") > main["rtScorecard"].get("checked", ""):
+            apply_scorecard(main, card)
+        products = rule["productLabels"]
+        for store, transactions in listing["stores"].items():
+            for mode, offer in transactions.items():
+                if offer_product(offer["url"]) not in products:
+                    continue
+                options = main["stores"].setdefault(store, {})
+                old = options.get(mode)
+                cheaper = (old is not None and offer["price"] is not None
+                           and (old["price"] is None or offer["price"] < old["price"]))
+                if old is None or cheaper:
+                    options[mode] = offer
+        parent_rule = reviewed_matches([main]).get(parent)
+        if parent_rule:
+            apply_edition_details(main, parent_rule)
+        catalog.pop(alias, None)
 
 
 def verify_retention(groups, catalog, previous, id_map):
@@ -394,6 +468,8 @@ def previous_movies():
 
 
 def apply_browse(item, record):
+    if record["rtPath"] in rejected_paths(item):
+        return
     if record.get("audience") is not None:
         item["audience"] = record["audience"]
     item["rtPath"] = record["rtPath"]
@@ -517,7 +593,8 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as spool:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 audience = pool.submit(rated_movies, id_map)
-                catalog = stage_offers(spool, discovery_year)
+                editions = {}
+                catalog = stage_offers(spool, discovery_year, editions)
                 add_audience(catalog, audience.result(), previous)
             archives = load_archives()
             apply_archives(catalog, previous, *archives)
@@ -530,6 +607,7 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
                                       discovery_limit, discovery_year)
             spool.seek(0)
             verify_retention(map(json.loads, spool), catalog, previous, id_map)
+            combine_reviewed_editions(catalog, previous, editions)
             if discovery_year is None or not coverage:
                 coverage = result
     apply_archives(catalog, previous, *archives)

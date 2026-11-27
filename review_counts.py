@@ -8,6 +8,7 @@ import unicodedata
 from collections import defaultdict
 from contextlib import closing
 from decimal import Decimal
+from functools import lru_cache
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
@@ -249,9 +250,47 @@ def same_edition(movie, path, record):
     return True
 
 
+@lru_cache(maxsize=1)
+def rejection_index():
+    return json.loads((DATA / "listing-exclusions.json").read_text(encoding="utf-8"))
+
+
+def reviewed_rejection(listing_id, imdb, listing_path):
+    entry = rejection_index().get(listing_id)
+    if entry and entry["imdbId"] == imdb and entry["listingPath"] == listing_path:
+        return entry
+    return {}
+
+
+def applies_to_products(review, urls):
+    """A finding about a shortened release need not apply to a new distributor's cut."""
+    if "onlyProducts" not in review:
+        return True
+    products = {offer_product(url) for url in urls}
+    return bool(products and products.issubset(review["onlyProducts"]))
+
+
+def score_exclusion(movie):
+    review = reviewed_rejection(movie.get("id"), movie.get("imdbId"), movie.get("path"))
+    if review.get("onlyProducts"):
+        urls = list(movie.get("services", {}).values())
+        urls.extend(o["url"] for store in movie.get("stores", {}).values() for o in store.values())
+        if not applies_to_products(review, urls):
+            return {}
+    return review
+
+
+def rejected_paths(movie):
+    return score_exclusion(movie).get("rtPaths", ())
+
+
+def reviewed_films():
+    return json.loads((DATA / "rt-matches.json").read_text(encoding="utf-8"))
+
+
 def reviewed_matches(movies):
     """Manual identity corrections, keyed to the exact JustWatch listing and IMDb ID."""
-    rows = json.loads((DATA / "rt-matches.json").read_text(encoding="utf-8"))
+    rows = reviewed_films()
     result = {}
     for movie in movies:
         row = rows.get(movie["id"])
@@ -280,6 +319,15 @@ def has_reviewed_products(movie, row):
 
 def offer_product(url):
     parts = urlsplit(url)
+    if parts.hostname == "www.hulu.com":
+        video = re.fullmatch(r"/watch/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?", parts.path)
+        return "hulu:" + video[1] if video else None
+    if parts.hostname == "play.hbomax.com" and parts.path.startswith("/video/watch/"):
+        video = re.fullmatch(r"/video/watch/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?", parts.path)
+        return "hbo-video:" + video[1] if video else None
+    if parts.hostname == "www.paramountplus.com":
+        video = re.fullmatch(r"/movies/[^/]+/([a-zA-Z0-9_-]{32})/?", parts.path)
+        return "paramount:" + video[1] if video else None
     if parts.hostname == "www.netflix.com" and re.fullmatch(r"/title/\d+", parts.path):
         return "netflix:" + parts.path.rsplit("/", 1)[1]
     if parts.hostname == "play.hbomax.com" and re.fullmatch(r"/(?:show|movie)/[0-9a-f-]{36}", parts.path):
@@ -496,8 +544,12 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
     if record.get("unavailable"):
         return False
     path = record.get("canonicalPath", requested)
+    blocked = rejected_paths(movie)
+    if requested in blocked or path in blocked:
+        return False
     if fix:
         return (path == fix["rtPath"] and record.get("year") == fix["rtYear"]
+                and ("rtTitle" not in fix or normalized(fix["rtTitle"]) == normalized(record.get("title") or ""))
                 and ("rtMinutes" not in fix or fix["rtMinutes"] == record.get("minutes")))
     if conflicting_id(movie, path, identities):
         return exact_edition_credits(movie, path, record) and matches_store(movie, record)
@@ -551,6 +603,8 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
         cache = {p: (due, json.loads(body) if body else None) for p, due, body in db.execute("SELECT * FROM pages")}
         for m in catalog.values():
             old = prior.get(m["id"], {})
+            if score_exclusion(m).get("ignoreListingScore") and not m.get("rtScorecard") and not m.get("criticFromBrowse"):
+                m["score"] = None
             m.pop("editionInfo", None)
             # A scores-only replay can receive a previously derived date.
             # Validate it again using the current offer and individual page.
@@ -572,7 +626,10 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             elif old.get("rtPath") and confirmed(m, old["rtPath"], old.get("rtScorecard", {}), None, identities):
                 if not conflicting_id(m, old["rtPath"], identities):
                     path = old["rtPath"]
-            obvious_conflict = bool(path and listing_edition(m) != editions(path))
+            blocked = rejected_paths(m)
+            if path in blocked:
+                path = None
+            obvious_conflict = bool(path and m["id"] not in reviewed and listing_edition(m) != editions(path))
             if m.get("rtPath") and (m["rtPath"] != path or obvious_conflict):
                 clear_match(m)
             if path and not obvious_conflict:
@@ -595,6 +652,8 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                     probes.append(disputed)
                 probes.extend(p for p in candidate_paths(m, path_index) if p != path)
             for probe in dict.fromkeys(probes):
+                if probe in blocked:
+                    continue
                 due, record = cache.get(probe, ("", None))
                 if probe == path:
                     record = known
