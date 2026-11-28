@@ -32,6 +32,29 @@ def card(**changes):
 
 
 class ScorecardProductTests(unittest.TestCase):
+    def test_reviewed_films_survive_changed_listing_ids_and_retail_offers(self):
+        apple = "https://tv.apple.com/us/movie/metropolis/umc.cmc.77qb1mzju1ufshb6ztfi51gbu?playableId=tvs.sbd.9001%3A1355571732"
+        netflix = "https://www.netflix.com/title/557010"
+        metropolis = film(id="tm20203", imdbId="tt0017136", path="/us/movie/metropolis",
+                          title="Metropolis", year=1927, minutes=148, directors=["Fritz Lang"],
+                          stores={"Apple TV Store": {"rent": {"url": apple}}})
+        fireflies = film(id="tm54176", imdbId="tt2531252", path="/us/movie/hotaru-no-haka",
+                        title="Grave of the Fireflies", year=1988, minutes=89, directors=["Isao Takahata"],
+                        stores={}, services={"Netflix": netflix})
+        for movie, path, imdb, minutes, wrong_offer in [
+            (metropolis, "/m/metropolis", "tt0017136", 123, {"stores": {}}),
+            (fireflies, "/m/grave_of_the_fireflies", "tt0095327", 88, {"services": {"Netflix": netflix + "1"}}),
+        ]:
+            with self.subTest(film=movie["title"]):
+                record = card(title=movie["title"], year=movie["year"], minutes=minutes,
+                              director=movie["directors"][0], score=97, audience=91)
+                old = dict(movie, rtRejectedPage={"path": path, "checked": record["checked"]})
+                with tempfile.TemporaryDirectory() as folder, patch.object(rt, "fetch_scorecard", return_value=record):
+                    rt.add_review_counts({movie["id"]: movie}, {path: imdb}, [old], 1, Path(folder) / "cache", {})
+                self.assertEqual((movie["rtPath"], movie["score"], movie["audience"]), (path, 97, 91))
+                self.assertNotIn("rtRejectedPage", movie)
+                self.assertNotIn(movie["id"], rt.reviewed_matches([{**movie, **wrong_offer}]))
+
     def test_reviewed_wrong_film_cannot_return_from_search_cache_or_redirect(self):
         movie = film()
         rejected = {"example": {"imdbId": movie["imdbId"], "listingPath": movie["path"], "rtPaths": [PATH]}}

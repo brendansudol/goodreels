@@ -985,19 +985,30 @@
     "listingYear": 1927,
     "listingMinutes": 148,
     "rtPath": "/m/metropolis",
+    "rtTitle": "Metropolis",
     "rtYear": 1927,
     "rtMinutes": 123,
-    "offerProduct": "4857164",
-    "evidence": "https://athome.fandango.com/content/browse/details/Metropolis-Special-Edition-with-2025-Music-Score-/4857164",
+    "offerProduct": "tvs.sbd.9001:1355571732",
+    "evidence": "https://itunes.apple.com/lookup?country=us&id=1355571732",
     "minutes": 145,
-    "editionNote": "Rotten Tomatoes combines reviews of several editions. The shelf runtime follows the 145-minute Apple version. Fandango offers a 110-minute edition with a new musical score.",
+    "editionNote": "Rotten Tomatoes combines reviews of several editions. The shelf runtime follows the 145-minute Apple rental.",
     "productLabels": {
       "4857164": "110 minutes · 2025 score",
       "tvs.sbd.9001:1355571732": "145-minute version"
-    },
-    "additionalOfferProducts": [
-      "tvs.sbd.9001:1355571732"
-    ]
+    }
+  },
+  "tm54176": {
+    "imdbId": "tt2531252",
+    "listingPath": "/us/movie/hotaru-no-haka",
+    "listingTitle": "Grave of the Fireflies",
+    "listingYear": 1988,
+    "listingMinutes": 89,
+    "rtPath": "/m/grave_of_the_fireflies",
+    "rtTitle": "Grave of the Fireflies",
+    "rtYear": 1988,
+    "rtMinutes": 88,
+    "offerProduct": "netflix:557010",
+    "evidence": "https://www.netflix.com/title/557010"
   },
   "tm106770": {
     "imdbId": "tt0011439",
