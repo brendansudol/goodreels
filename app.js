@@ -553,13 +553,13 @@
       return `<div class="subscription-row"><a class="subscription-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
         ${providerDot(name)}${esc(label)}</a><span>Subscription</span></div>`;
     }).join("");
-    const paid = stores.length ? `<details class="rental-options"${services.length ? "" : " open"}>
-      <summary>Rent or buy ${icon("chevron")}</summary>
+    const paid = stores.length ? `<section class="rental-options">
+      <h4>Rent or buy</h4>
       ${stores.map(entry => storeRow(entry, m.editionInfo?.offers)).join("")}
-    </details>` : "";
+    </section>` : "";
     const unavailable = !services.length && !stores.length ? '<p class="source-note">No current U.S. listing for the selected viewing options.</p>' : "";
-    return `<details class="watch-options" open><summary>Where to watch ${icon("chevron")}</summary>
-      ${subscriptions}${paid}${unavailable}</details>`;
+    return `<section class="watch-options"><h3>Where to watch</h3>
+      ${subscriptions}${paid}${unavailable}</section>`;
   }
   function updateDetailActions(row) {
     const seen = dialogBody.querySelector('[data-action="seen"]');
@@ -597,8 +597,8 @@
           </div>
         </div>
       </div>
-      <details class="detail-about">
-        <summary>About this movie ${icon("chevron")}</summary>
+      <section class="detail-about">
+        <h3>About this movie</h3>
         ${title !== m.title ? `<p class="detail-genres">Also listed as ${esc(m.title)}</p>` : ""}
         ${genres ? `<p class="detail-genres">${genres}</p>` : ""}
         ${m.description ? `<p class="detail-description">${esc(m.description)}</p>` : ""}
@@ -606,7 +606,7 @@
         <p class="source-note">U.S. listings via <a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>${asOf ? " · " + esc(date(asOf)) : ""}.
         ${m.yearSource === "Rotten Tomatoes" ? "Release year from the matched Rotten Tomatoes scorecard. " : ""}
         <a href="${esc(rt)}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a></p>
-      </details></div>`;
+      </section></div>`;
     updateDetailActions(row);
     showDialog(title);
   }

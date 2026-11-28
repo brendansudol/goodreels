@@ -68,8 +68,7 @@ a {
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
-select:focus-visible,
-.movie-dialog summary:focus-visible {
+select:focus-visible {
   outline: 3px solid #d36443;
   outline-offset: 4px;
 }
@@ -794,7 +793,7 @@ dialog::backdrop {
 .detail-panel { align-self: center; min-width: 0; padding: 23px 19px; }
 
 .ratings-label,
-.watch-options > summary {
+.watch-options > h3 {
   margin: 0;
   color: var(--muted);
   font-size: .8125rem;
@@ -858,19 +857,6 @@ dialog::backdrop {
   border-top: 1px solid var(--line);
 }
 
-.movie-dialog summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  list-style: none;
-  cursor: pointer;
-}
-
-.movie-dialog summary::-webkit-details-marker { display: none; }
-.movie-dialog summary .icon { width: 14px; height: 14px; }
-.movie-dialog details[open] > summary .icon { transform: rotate(180deg); }
-
 .subscription-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 9px; margin-top: 4px; }
 .subscription-row > span { color: var(--muted); font-size: .8125rem; }
 .subscription-link {
@@ -885,11 +871,10 @@ dialog::backdrop {
 }
 .subscription-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .rental-options { margin-top: 6px; font-size: .875rem; }
-.rental-options summary { font-weight: 650; }
+.rental-options > h4 { margin: 0; font-size: inherit; font-weight: 650; }
 .rental-options .service-link { min-height: 30px; padding: 5px 8px; font-size: .8rem; text-decoration: none; }
-.detail-about { border-top: 1px solid var(--line); padding: 0 19px; }
-.detail-about > summary { min-height: 37px; color: var(--muted); font-size: .8125rem; font-weight: 600; }
-.detail-about[open] { padding-bottom: 16px; }
+.detail-about { border-top: 1px solid var(--line); padding: 12px 19px 16px; }
+.detail-about > h3 { margin: 0; color: var(--muted); font-size: .8125rem; font-weight: 600; }
 .detail-about p { margin: 8px 0 0; }
 
 .source-note {
@@ -1072,7 +1057,7 @@ dialog::backdrop {
 }
 @media (pointer: coarse) {
   #open-filters, .year-step, .year-picker select, .sort-picker select, .filter-fields select, .filter-actions button { min-height: 44px; }
-  .movie-dialog summary, .movie-dialog .subscription-link, .detail-actions button, .rental-options .service-link { min-height: 44px; }
+  .movie-dialog .subscription-link, .detail-actions button, .rental-options .service-link { min-height: 44px; }
   .movie-dialog .dialog-close::after { content: ""; position: absolute; inset: -7px; border-radius: inherit; }
   .year-step { width: 44px; }
   .year-picker:not(.pick-heading .year-picker) { min-height: 44px; }
