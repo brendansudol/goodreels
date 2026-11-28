@@ -9,6 +9,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError, URLError
@@ -50,6 +51,10 @@ def retry_delay(error, attempt):
     return 2 ** (attempt + 1)
 
 
+class InvalidSourceResponse(ValueError):
+    """The source returned unreadable content after repeated requests."""
+
+
 def read_json(url, body=None):
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": AGENT}
     if body is not None:
@@ -64,9 +69,14 @@ def read_json(url, body=None):
                 if response.headers.get("Content-Encoding") == "gzip":
                     data = gzip.decompress(data)
             return json.loads(data)
-        except (URLError, TimeoutError) as exc:
-            if attempt == 3 or isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+        except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError,
+                gzip.BadGzipFile, EOFError, IncompleteRead) as exc:
+            if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
                 raise
+            if attempt == 3:
+                if isinstance(exc, (URLError, TimeoutError)):
+                    raise
+                raise InvalidSourceResponse(f"{url} returned unreadable JSON after four attempts: {exc}") from exc
             delay = retry_delay(exc, attempt)
             print(f"{host}: {exc}. Retrying in {delay:.0f}s.", flush=True)
             with _request_lock:
@@ -123,7 +133,10 @@ def browse_page(path, cursor=None):
     except HTTPError as error:
         if error.code != 404 or not cursor:
             raise
-    # The public grid occasionally returns 404 for one offset while the
+    except InvalidSourceResponse:
+        if not cursor:
+            raise
+    # The public grid occasionally returns an unreadable page or 404 for one offset while the
     # immediately adjacent windows work. Overlap them to recover every row.
     offset = int(base64.b64decode(cursor, validate=True))
     def shifted(delta):

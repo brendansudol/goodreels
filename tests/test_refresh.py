@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import sqlite3
 import sys
@@ -28,6 +29,32 @@ def primary(**changes):
                 **changes)
 
 class Scores(unittest.TestCase):
+    def test_unreadable_json_retries_the_same_request_and_fails_closed(self):
+        def response(body):
+            stream = io.BytesIO(body)
+            stream.headers = {}
+            return stream
+
+        url = "https://example.org/films"
+        with patch.object(audience, "wait_for_source"), patch.object(audience, "_next_request", {"example.org": 0}):
+            with patch.object(audience, "urlopen", side_effect=[response(b""), response(b'{"total": 2}')]) as fetch:
+                self.assertEqual(audience.read_json(url, {"page": 2}), {"total": 2})
+                self.assertEqual(fetch.call_args_list[0], fetch.call_args_list[1])
+            with patch.object(audience, "urlopen", side_effect=[response(b"<html>") for _ in range(4)]) as fetch:
+                with self.assertRaisesRegex(audience.InvalidSourceResponse, "example.org/films"):
+                    audience.read_json(url)
+                self.assertEqual(fetch.call_count, 4)
+
+    def test_unreadable_rt_cursor_recovers_the_same_rows_from_overlapping_pages(self):
+        def page(*ids):
+            return {"grid": {"list": list(ids)}, "pageInfo": {"hasNextPage": True}}
+
+        with patch.object(audience, "read_json", side_effect=[
+                audience.InvalidSourceResponse("empty"), page(9, 10, 11, 12), page(11, 12, 13, 14)]):
+            result = audience.browse_page("sort:critic_highest", "MTA=")
+            self.assertEqual(result["grid"]["list"], [10, 11, 12, 13])
+            self.assertEqual(result["pageInfo"]["endCursor"], "MTQ=")
+
     def test_unchecked_movies_with_two_qualifying_scores_get_checked_first(self):
         palm = film(score=95, audience=89, rtPath="/m/palm", popularity=1)
         jobs = {"/m/palm": [palm]}
