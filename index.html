@@ -56,6 +56,14 @@
     </header>
     <main class="wrap">
       <section id="explorer" aria-labelledby="section-title">
+        <div id="movie-loading" hidden>
+          <p class="loading-heading" role="status">Loading movies…</p>
+          <div class="movie-grid loading-posters" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+          </div>
+        </div>
         <div class="section-top">
           <div class="shelf-heading">
             <h1 id="section-title" tabindex="-1">Movie explorer</h1>
@@ -74,7 +82,8 @@
           <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
         </div>
         <div id="movies" class="movie-grid"></div>
-        <div id="empty" class="empty" hidden></div>
+        <div id="empty" class="empty" hidden>Movies couldn’t load. Reload the page to try again.</div>
+        <noscript><p>Please enable JavaScript to browse the movie catalog.</p></noscript>
         <div class="shelf-footer">
           <span id="movie-count" aria-live="polite" aria-atomic="true"></span>
           <label class="sort-picker"><i data-icon="sort"></i><select id="sort" aria-label="Sort movies">
@@ -88,11 +97,6 @@
         <div class="more-wrap" id="more-wrap" hidden>
           <button id="more" class="secondary-button">Load more movies</button
           ><span id="progress"></span>
-        </div>
-        <div id="year-footer" class="year-footer" role="group" aria-label="Browse another release year" hidden>
-          <button type="button" class="secondary-button" data-year-step="-1"><i data-icon="back"></i><span></span></button>
-          <strong id="year-footer-caption"></strong>
-          <button type="button" class="secondary-button" data-year-step="1"><span></span><i data-icon="forward"></i></button>
         </div>
       </section>
       <footer>
@@ -187,6 +191,19 @@
       <div id="dialog-body"></div>
     </dialog>
     <div id="toast" role="status" aria-live="polite"></div>
-    <noscript>Please enable JavaScript to browse the movie catalog.</noscript>
+    <script>
+      {
+        const loading = document.getElementById("movie-loading");
+        const movies = document.getElementById("movies");
+        loading.hidden = false;
+        movies.setAttribute("aria-busy", "true");
+        // The deferred catalog and app scripts finish before DOMContentLoaded.
+        document.addEventListener("DOMContentLoaded", () => {
+          loading.remove();
+          movies.setAttribute("aria-busy", "false");
+          if (!movies.childElementCount) document.getElementById("empty").hidden = false;
+        });
+      }
+    </script>
   </body>
 </html>

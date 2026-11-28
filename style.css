@@ -288,7 +288,7 @@ nav {
   margin-bottom: 20px;
 }
 
-h1 {
+h1, .loading-heading {
   font-family: var(--serif);
   font-size: clamp(2rem, 2.75vw, 2.85rem);
   line-height: 1.12;
@@ -323,8 +323,7 @@ h1 {
 
 .year-step:hover:enabled { background: #f8e8e0; }
 
-.year-step:disabled,
-.year-footer button:disabled { cursor: default; opacity: .4; }
+.year-step:disabled { cursor: default; opacity: .4; }
 
 #year-dialog { width: 340px; }
 
@@ -457,6 +456,36 @@ h1 {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
   column-gap: clamp(14px, 1.4vw, 23px);
   row-gap: 26px;
+}
+
+#movie-loading:not([hidden]) ~ :is(.section-top, .shelf-footer) { display: none; }
+.loading-heading { margin-bottom: 20px; }
+.loading-posters > span, img.poster-loading {
+  background: linear-gradient(105deg, #e8e5dd 35%, #f2f0ea 50%, #e8e5dd 65%);
+  background-size: 250% 100%;
+}
+.loading-posters > span {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  border-radius: 8px;
+}
+.loading-posters > span::before, .loading-posters > span::after {
+  content: "";
+  position: absolute;
+  left: 8%;
+  bottom: 14%;
+  width: 66%;
+  height: .6rem;
+  border-radius: 3px;
+  background: rgb(92 84 68 / 12%);
+}
+.loading-posters > span::after { bottom: 7%; width: 38%; height: .4rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .loading-posters > span, img.poster-loading { animation: poster-shimmer 2s ease-in-out infinite; }
+}
+@keyframes poster-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
 }
 
 .movie-card {
@@ -604,20 +633,6 @@ h1 {
   gap: 8px;
   margin: 32px 0;
 }
-
-.year-footer {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: clamp(10px, 3vw, 28px);
-  margin: 30px 0 10px;
-}
-
-.year-footer strong { font: 400 1.15rem/1.25 var(--serif); }
-
-.year-footer .secondary-button { min-height: 36px; padding: 6px 10px; }
-
-.year-footer .icon { width: 14px; height: 14px; }
 
 #progress {
   color: var(--muted);
@@ -972,7 +987,7 @@ dialog::backdrop {
 .sort-picker { position: relative; gap: 6px; }
 .sort-picker select { field-sizing: content; max-width: 100%; min-height: 34px; padding: 0 18px 0 0; color: inherit; }
 .sort-picker .icon:last-child { position: absolute; right: 1px; pointer-events: none; }
-.library-view :is(.search, .year-picker, .year-filter, #open-filters, .shelf-footer, #year-footer) {
+.library-view :is(.search, .year-picker, .year-filter, #open-filters, .shelf-footer) {
   display: none;
 }
 .library-view .sort-picker {

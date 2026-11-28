@@ -4,9 +4,6 @@
   const catalog = window.GOODREEL_CATALOG;
   if (!catalog?.movies?.length) {
     $("#movie-count").textContent = "Catalog unavailable";
-    $("#empty").hidden = false;
-    $("#empty").textContent =
-      "Refresh the catalog and reopen Goodreels to browse movies.";
     return;
   }
   const PAGE_SIZE = 120;
@@ -216,11 +213,14 @@
   function posterTag(m, lazy = true) {
     const url = poster(m);
     return url
-      ? `<img src="${esc(url)}" alt="" data-poster-title="${esc(displayTitle(m))}" ${
+      ? `<img class="poster-loading" src="${esc(url)}" alt="" data-poster-title="${esc(displayTitle(m))}" ${
           lazy ? 'loading="lazy"' : ""
         } decoding="async">`
       : placeholder(displayTitle(m));
   }
+  document.addEventListener("load", (event) => {
+    if (event.target instanceof HTMLImageElement) event.target.classList.remove("poster-loading");
+  }, true);
   document.addEventListener(
     "error",
     (event) => {
@@ -784,8 +784,6 @@
     $("#year-picker-label").textContent = yearPicker.selectedOptions[0].text;
     $(".shelf-heading").classList.toggle("pick-heading", Boolean(year) && state.view === "discover");
     $(".year-filter").hidden = !year;
-    $("#year-footer").hidden = !year;
-    $("#year-footer-caption").textContent = year ? `${year} releases` : "";
     if (!year) return;
     for (const button of document.querySelectorAll("[data-year-step]")) {
       const delta = Number(button.dataset.yearStep);
@@ -795,8 +793,6 @@
       const label = button.disabled ? `${direction} year` : `${direction} year (${target})`;
       button.title = label;
       button.setAttribute("aria-label", label);
-      const caption = button.querySelector("span");
-      if (caption) caption.textContent = button.disabled ? direction + " year" : String(target);
     }
   }
   function applyYears(from, through, focus = yearPicker) {
@@ -830,9 +826,7 @@
       const year = singleYear();
       if (!year || button.disabled) return;
       const target = String(year + Number(button.dataset.yearStep));
-      const fromFooter = $("#year-footer").contains(button);
-      applyYears(target, target, fromFooter ? $("#section-title") : button);
-      if (fromFooter) $("#explorer").scrollIntoView({ block: "start" });
+      applyYears(target, target, button);
     };
   }
   $("#year-form").onsubmit = (event) => {
