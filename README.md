@@ -32,7 +32,7 @@ The weekly workflow budgets up to 1,500 individual scorecard requests. Half go t
 
 The weekly refresh rechecks reviewed matches against the film page and the specific U.S. product used to identify the edition. It skips documented wrong-film links and incomplete bundles. When two listings share a film scorecard, a verified reissue can contribute its current rental or purchase offer to the existing film. [Decisions and sources for the 122 uncertain matches](docs/uncertain-matches.html)
 
-The shelf starts with the snapshot in `data/catalog.js`. Open **Catalog info** to check the dates for scores and U.S. listings. The local server also offers refresh controls. These commands work from the project folder.
+The shelf starts with the snapshot in `data/catalog.js`. Open **Catalog info** to check the dates for scores and U.S. listings. To refresh the snapshot locally, run one of these commands from the project folder.
 
 ```sh
 # Update Rotten Tomatoes scorecards for movies already in the catalog.
@@ -43,6 +43,8 @@ python3 refresh_catalog.py
 ```
 
 Refreshes require an internet connection. Verified scorecards are cached between runs. Reload the site after a refresh finishes. The November 2026 audit records score and review-count coverage before and after the backfill. [Film-by-film coverage audit](docs/goodreels-coverage-audit.xlsx)
+
+A year beside a review count identifies a historical snapshot. [Wikidata review counts](https://www.wikidata.org/wiki/Property:P7887) · [2020 Rotten Tomatoes dataset](https://www.kaggle.com/datasets/stefanoleone992/rotten-tomatoes-movies-and-critic-reviews-dataset)
 
 ## Publish updates
 

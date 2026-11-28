@@ -57,25 +57,20 @@
     <main class="wrap">
       <section id="explorer" aria-labelledby="section-title">
         <div class="section-top">
-          <div class="title-group">
-            <div class="shelf-heading">
-              <h1 id="section-title" tabindex="-1">Movie explorer</h1>
-              <label class="year-picker"><span id="year-picker-label">All years</span><i data-icon="chevron"></i>
-                <select id="release-year" aria-label="Release year">
-                  <option value="">All years</option>
-                  <option id="year-range-caption" value="active" disabled hidden></option>
-                  <option value="range">Custom range…</option>
-                </select>
-              </label>
-            </div>
+          <div class="shelf-heading">
+            <h1 id="section-title" tabindex="-1">Movie explorer</h1>
+            <label class="year-picker"><span id="year-picker-label">All years</span><i data-icon="chevron"></i>
+              <select id="release-year" aria-label="Release year">
+                <option value="">All years</option>
+                <option id="year-range-caption" value="active" disabled hidden></option>
+                <option value="range">Custom range…</option>
+              </select>
+            </label>
           </div>
-          <div class="year-filter" role="group" aria-label="Browse by release year">
-            <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year" hidden><i data-icon="back"></i></button>
-            <button type="button" class="year-step" data-year-step="1" aria-label="Next year" hidden><i data-icon="forward"></i></button>
+          <div class="year-filter" role="group" aria-label="Browse by release year" hidden>
+            <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year"><i data-icon="back"></i></button>
+            <button type="button" class="year-step" data-year-step="1" aria-label="Next year"><i data-icon="forward"></i></button>
           </div>
-        </div>
-        <div class="shelf-toolbar">
-          <p id="filter-summary"></p>
           <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
         </div>
         <div id="movies" class="movie-grid"></div>
@@ -102,15 +97,6 @@
       </section>
       <footer>
         <span class="footer-brand">Goodreels<span>.</span></span>
-        <p>
-          U.S. streaming availability via
-          <a
-            href="https://www.justwatch.com/us"
-            target="_blank"
-            rel="noopener noreferrer"
-            >JustWatch</a
-          >
-        </p>
         <button id="catalog-info"><i data-icon="info"></i>Catalog info</button>
       </footer>
     </main>

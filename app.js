@@ -189,8 +189,7 @@
   let visible = [],
     detailId = null,
     detailPosition = -1,
-    toastTimer,
-    refreshTimer;
+    toastTimer;
   const dialog = $("#dialog");
   const dialogBody = $("#dialog-body");
   function notify(message) {
@@ -420,16 +419,6 @@
       picker.parentElement.hidden = !meterGroups[state.meter].includes(key);
       picker.value = String(state.minCounts[key]);
     }
-    const source = state.meter === "both" ? "Both" : meterLabel();
-    const summary = [source + (state.score === 90 ? " 90%+" : " over 80%"),
-      state.runtime && $("#runtime").selectedOptions[0].text,
-      state.includePaid ? "Rentals included" : "Subscriptions", state.service, state.genre];
-    for (const key of meterGroups[state.meter]) {
-      const n = state.minCounts[key];
-      if (n !== meters[key].defaultCount)
-        summary.push(n ? fmt(n) + "+ " + meters[key].unit : "Any " + (key === "tomatometer" ? "critic" : "audience") + " count");
-    }
-    $("#filter-summary").innerHTML = summary.filter(Boolean).map((part) => "<span>" + esc(part) + "</span>").join("");
     for (const option of $("#service").options) {
       if (option.dataset.store)
         option.hidden = option.disabled = !state.includePaid;
@@ -687,7 +676,6 @@
     }
     detailId = null;
     detailPosition = -1;
-    clearTimeout(refreshTimer);
   });
   $("#more").onclick = () => {
     const start = state.limit;
@@ -795,11 +783,11 @@
     yearPicker.value = listedYear ? String(year) : hasBounds ? "active" : "";
     $("#year-picker-label").textContent = yearPicker.selectedOptions[0].text;
     $(".shelf-heading").classList.toggle("pick-heading", Boolean(year) && state.view === "discover");
+    $(".year-filter").hidden = !year;
     $("#year-footer").hidden = !year;
     $("#year-footer-caption").textContent = year ? `${year} releases` : "";
+    if (!year) return;
     for (const button of document.querySelectorAll("[data-year-step]")) {
-      button.hidden = !year;
-      if (!year) continue;
       const delta = Number(button.dataset.yearStep);
       const direction = delta < 0 ? "Previous" : "Next";
       button.disabled = delta < 0 ? year <= firstYear : year >= lastYear;
@@ -923,83 +911,16 @@
   );
   function catalogInfo() {
     detailId = null;
-    const paidCoverage = catalog.stores?.length
-      ? `Choose <strong>Include rentals and purchases</strong> to add U.S. digital offers from ${esc(
-          new Intl.ListFormat("en-US").format(catalog.stores)
-        )}.`
-      : "Refresh the catalog to load rental and purchase listings.";
     dialogBody.innerHTML = `<div class="info-body"><h2>About the catalog</h2>
-    <p>Goodreels shows movies included with a U.S. subscription to ${esc(
-      catalog.services.slice(0, -1).join(", ")
-    )}, or ${esc(catalog.services.at(-1))}. ${paidCoverage}</p>
-    <dl><dt>Catalog updated</dt><dd>${date(
-      catalog.updated
-    )}</dd><dt>U.S. listings checked</dt><dd>${date(catalog.offersUpdated || catalog.updated)}</dd><dt>${meterLabel()} · over 80%</dt><dd>${fmt(
-      catalog.movies.filter((m) => qualifyingScore(m) > 80).length
-    )} movies</dd><dt>${meterLabel()} · 90% and up</dt><dd>${fmt(
-      catalog.movies.filter((m) => qualifyingScore(m) >= 90).length
-    )} movies</dd></dl>
-    <p>The Tomatometer is the percentage of positive critic reviews. The Popcornmeter is the percentage of positive audience ratings. Goodreels reads both meters and their counts from the film’s <a href="https://www.rottentomatoes.com/about" target="_blank" rel="noopener noreferrer">Rotten Tomatoes</a> scorecard. It also uses scores from RT’s movie listings and Tomatometer scores from JustWatch. When a U.S. listing has no release year, Goodreels can use the year from a matching film edition on Rotten Tomatoes. A year beside a count identifies a matching historical score and count from <a href="https://www.wikidata.org/wiki/Property:P7887" target="_blank" rel="noopener noreferrer">Wikidata</a> or the <a href="https://www.kaggle.com/datasets/stefanoleone992/rotten-tomatoes-movies-and-critic-reviews-dataset" target="_blank" rel="noopener noreferrer">2020 Rotten Tomatoes dataset</a>. Choose <strong>Any count</strong> to include films with small or unknown counts. Prices are in U.S. dollars.</p>
-    <p>Both requires each score to clear the selected threshold. In this mode, Highest score sorts by the lower of the two percentages. Most audience ratings sorts by the count shown, using the lower end of a range such as 10,000+. Movies with unknown counts sort last.</p>
-    <p><a href="docs/all-years-coverage.html">Year-by-year coverage audit</a> · <a href="docs/uncertain-matches.html">Results for the 122 uncertain matches</a></p>
-    <p>Unseen means you haven’t marked the movie as seen in this browser. Your watchlist and viewing history stay on this device.</p>
-    <div id="refresh-area"><p class="source-note">Run <code>python3 refresh_catalog.py --scores-only</code> in the Goodreels folder to update scorecards. Run <code>python3 refresh_catalog.py</code> to refresh U.S. offers too. Reload to see the update.</p></div></div>`;
+      <dl>
+        <dt>Scores</dt><dd><a href="https://www.rottentomatoes.com/about" target="_blank" rel="noopener noreferrer">Rotten Tomatoes</a></dd>
+        <dt>U.S. availability</dt><dd><a href="https://www.justwatch.com/us" target="_blank" rel="noopener noreferrer">JustWatch</a></dd>
+        <dt>Catalog updated</dt><dd>${date(catalog.updated)}</dd>
+        <dt>U.S. listings checked</dt><dd>${date(catalog.offersUpdated || catalog.updated)}</dd>
+        <dt>${meterLabel()} · over 80%</dt><dd>${fmt(catalog.movies.filter((m) => qualifyingScore(m) > 80).length)} movies</dd>
+        <dt>${meterLabel()} · 90% and up</dt><dd>${fmt(catalog.movies.filter((m) => qualifyingScore(m) >= 90).length)} movies</dd>
+      </dl></div>`;
     showDialog("About the catalog");
-    if (location.protocol === "file:") return;
-    if (["127.0.0.1", "localhost"].includes(location.hostname)) refreshStatus();
-    else $("#refresh-area").remove();
-  }
-  async function refreshStatus() {
-    const area = $("#refresh-area");
-    if (!dialog.open || !area) return;
-    try {
-      const result = await fetch("api/catalog-status", { cache: "no-store" });
-      if (
-        !result.ok ||
-        !result.headers.get("Content-Type")?.includes("application/json")
-      )
-        return;
-      const status = await result.json();
-      if (!area.isConnected) return;
-      if (status.busy) {
-        area.innerHTML = `<p class="source-note" role="status">${status.scoresOnly ? "Refreshing scorecards…" : "Refreshing scores and streaming offers…"}</p>`;
-        clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(refreshStatus, 1800);
-      } else if (status.updated && status.updated !== catalog.updated) {
-        area.innerHTML = `<button class="primary-button" id="reload">Load refreshed catalog</button>${
-          status.notice ? `<p class="source-note" role="status">${esc(status.notice)}</p>` : ""}`;
-        $("#reload").onclick = () => location.reload();
-      } else {
-        const scoresButton = status.supportsScoreRefresh
-          ? '<button class="secondary-button" data-refresh="api/refresh-scores">Refresh scores</button> ' : "";
-        area.innerHTML = `${scoresButton}<button class="secondary-button" id="refresh" data-refresh="api/refresh">Refresh catalog</button>${
-          status.error || status.notice
-            ? `<p class="source-note" role="status">${esc(status.error || status.notice)}</p>`
-            : ""
-        }`;
-        for (const trigger of area.querySelectorAll("[data-refresh]")) trigger.onclick = async (event) => {
-          const button = event.currentTarget;
-          button.disabled = true;
-          button.textContent = "Refreshing…";
-          try {
-            const r = await fetch(button.dataset.refresh, {
-              method: "POST",
-              headers: { "X-Goodreel-Refresh": "1" },
-            });
-            if (!r.ok) throw new Error("refresh");
-            await refreshStatus();
-          } catch {
-            if (area.isConnected) {
-              button.disabled = false;
-              button.textContent = "Try refresh again";
-              notify("Couldn’t reach the local server.");
-            }
-          }
-        };
-      }
-    } catch {
-      /* The static site can be used without the optional local server. */
-    }
   }
   $("#catalog-info").onclick = catalogInfo;
   switchView(location.hash.slice(1), new URLSearchParams(location.search));
