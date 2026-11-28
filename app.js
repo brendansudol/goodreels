@@ -283,32 +283,32 @@
   function switchView(view, params = new URLSearchParams()) {
     if (!Object.hasOwn(viewNames, view)) view = "discover";
     state.view = view;
-    const mode = params.get("meter");
+    const discover = view === "discover";
+    const filters = discover ? params : new URLSearchParams();
+    const mode = filters.get("meter");
     state.meter = Object.hasOwn(meterGroups, mode) ? mode : "tomatometer";
     for (const [key, meter] of Object.entries(meters)) {
-      const override = params.get(meter.param);
+      const override = filters.get(meter.param);
       state.minCounts[key] = meter.cutoffs.find((n) => String(n) === override) ?? meter.defaultCount;
     }
-    const min = Number(params.get("min"));
-    state.score = [81, 90].includes(min) ? min : view === "discover" ? 90 : 81;
-    const length = params.get("runtime");
+    const min = Number(filters.get("min"));
+    state.score = [81, 90].includes(min) ? min : discover ? 90 : 81;
+    const length = filters.get("runtime");
     state.runtime = Object.hasOwn(runtimeRanges, length) ? length : "";
     $("#runtime").value = state.runtime;
-    state.query = params.get("q") || "";
-    const exact = params.get("year");
+    state.query = filters.get("q") || "";
+    const exact = filters.get("year");
     const single = exact && !yearError(exact, exact) ? exact : "";
-    const from = single || params.get("from") || "";
-    const through = single || params.get("through") || "";
+    const from = single || filters.get("from") || "";
+    const through = single || filters.get("through") || "";
     const valid = !yearError(from, through);
     state.fromYear = valid && from ? Number(from) : null;
     state.throughYear = valid && through ? Number(through) : null;
     if (yearDialog.open) yearDialog.close();
     if (filtersDialog.open) filtersDialog.close();
     updateYearControl();
-    state.includePaid = params.has("paid")
-      ? params.get("paid") === "1"
-      : view !== "discover";
-    state.unseen = params.has("unseen") ? params.get("unseen") === "1" : view === "discover";
+    state.includePaid = filters.has("paid") ? filters.get("paid") === "1" : !discover;
+    state.unseen = filters.has("unseen") ? filters.get("unseen") === "1" : discover;
     const sort = params.get("sort");
     state.sort = Array.from($("#sort").options).some((option) => option.value === sort) ? sort : "popular";
     state.limit = PAGE_SIZE;
@@ -316,19 +316,20 @@
     $("#include-paid").checked = state.includePaid;
     for (const key of ["genre", "service"]) {
       const select = $("#" + key);
-      select.value = params.get(key) || "";
+      select.value = filters.get(key) || "";
       if (!select.value || (select.selectedOptions[0]?.dataset.store && !state.includePaid)) select.value = "";
       state[key] = select.value;
     }
-    $("#sort").value = state.sort;
     $("#unseen").checked = state.unseen;
+    document.body.classList.toggle("library-view", !discover);
+    const sortPicker = $(".sort-picker");
+    const sortContainer = $(discover ? ".shelf-footer" : ".section-top");
+    if (sortPicker.parentElement !== sortContainer) sortContainer.append(sortPicker);
+    if (!discover) syncSearch();
     render();
   }
-  function matches(m, includePaid = state.includePaid, applyMinCounts = true) {
-    const item = library.get(m.id);
-    if (state.view !== "seen" && state.unseen && item?.seen) return false;
-    if (state.view === "watchlist" && !item?.saved) return false;
-    if (state.view === "seen" && !item?.seen) return false;
+  function matchesDiscoverFilters(m, includePaid = state.includePaid, applyMinCounts = true) {
+    if (state.unseen && library.get(m.id)?.seen) return false;
     const value = qualifyingScore(m);
     if (!Number.isInteger(value) || value < state.score) return false;
     if (applyMinCounts && meterGroups[state.meter].some((meter) =>
@@ -346,21 +347,14 @@
       )
         return false;
     }
-    if (moviesById.has(m.id)) {
-      const hasSubscription = state.service
-        ? Object.hasOwn(m.services, state.service)
-        : Object.keys(m.services).length > 0;
-      const stores = m.stores || {};
-      const hasPaid =
-        includePaid &&
-        (state.service
-          ? Object.hasOwn(
-              stores,
-              storeForService[state.service] || state.service
-            )
-          : Object.keys(stores).length > 0);
-      if (!hasSubscription && !hasPaid) return false;
-    } else if (state.service) return false;
+    const hasSubscription = state.service
+      ? Object.hasOwn(m.services, state.service)
+      : Object.keys(m.services).length > 0;
+    const stores = m.stores || {};
+    const hasPaid = includePaid && (state.service
+      ? Object.hasOwn(stores, storeForService[state.service] || state.service)
+      : Object.keys(stores).length > 0);
+    if (!hasSubscription && !hasPaid) return false;
     return (
       (!state.genre || m.genres.includes(state.genre)) &&
       (!state.query || [m.title, displayTitle(m)].some((title) => softTitle(title).includes(softTitle(state.query.trim()))))
@@ -368,7 +362,10 @@
   }
   function order(a, b) {
     if (state.sort === "title") return displayTitle(a).localeCompare(displayTitle(b));
-    if (state.sort === "score" && qualifyingScore(a) !== qualifyingScore(b)) return qualifyingScore(b) - qualifyingScore(a);
+    if (state.sort === "score") {
+      const diff = (qualifyingScore(b) ?? -1) - (qualifyingScore(a) ?? -1);
+      if (diff) return diff;
+    }
     const countMeter = sortByCount[state.sort];
     if (countMeter) {
       const diff = (countMinimum(b, countMeter) ?? -1) - (countMinimum(a, countMeter) ?? -1);
@@ -376,75 +373,47 @@
     }
     if (state.sort === "newest" && a.year !== b.year)
       return (b.year || 0) - (a.year || 0);
-    return b.popularity - a.popularity || displayTitle(a).localeCompare(displayTitle(b));
+    return (b.popularity ?? 0) - (a.popularity ?? 0) || displayTitle(a).localeCompare(displayTitle(b));
   }
-  function renderEmpty(list) {
+  function renderEmpty() {
+    if (state.view !== "discover") {
+      const seen = state.view === "seen";
+      $("#empty").innerHTML = `${icon(seen ? "eye" : "bookmark")}
+        <h2>${seen ? "Your viewing history starts here" : "Your watchlist is empty"}</h2>
+        <p>${seen ? "Mark movies as seen to keep track of what you’ve watched." : "Open a movie and choose Add to watchlist to save it for later."}</p>
+        <button type="button" class="secondary-button" data-view="discover">Discover movies</button>`;
+      return;
+    }
     const active = meterGroups[state.meter];
-    if (active.some((meter) => state.minCounts[meter] > 0) && list.some((m) => matches(m, state.includePaid, false))) {
+    if (active.some((meter) => state.minCounts[meter] > 0) && catalog.movies.some((m) => matchesDiscoverFilters(m, state.includePaid, false))) {
       const units = active.map((meter) => meters[meter].unit).join(" or ");
       $("#empty").innerHTML = `${icon("reviewers")}<h2>No movies meet the minimum count</h2><p>Include movies with fewer ${units} or an unavailable count.</p><button class="secondary-button" id="any-count">Use any count</button>`;
       $("#any-count").onclick = () => setMinCount(active, 0);
       return;
     }
-    if (!state.includePaid && list.some((m) => matches(m, true))) {
+    if (!state.includePaid && catalog.movies.some((m) => matchesDiscoverFilters(m, true))) {
       $("#empty").innerHTML = `${icon(
         "search"
       )}<h2>Available to rent or buy</h2><p>There are paid streaming options that match your filters.</p><button class="secondary-button" id="show-paid">Show rentals and purchases</button>`;
       $("#show-paid").onclick = () => $("#include-paid").click();
       return;
     }
-    const filtered =
-      state.query ||
-      state.service ||
-      state.genre ||
-      state.runtime ||
-      state.fromYear ||
-      state.throughYear ||
-      (state.view !== "discover" && (state.score === 90 || state.unseen));
-    const emptyList = !filtered && state.view !== "discover" && !list.some((m) =>
-      library.get(m.id)?.[state.view === "seen" ? "seen" : "saved"]
-    );
-    const title = emptyList
-      ? state.view === "seen"
-        ? "Your viewing history starts here"
-        : "Your watchlist is empty"
-      : "No matching movies";
-    const msg = emptyList
-      ? state.view === "seen"
-        ? "Mark movies as seen to keep track of what you’ve watched."
-        : "Open a movie and choose Add to watchlist to save it for later."
-      : "Try a different score, runtime, year, genre, or streaming service.";
-    $("#empty").innerHTML = `${icon(
-      emptyList ? (state.view === "seen" ? "eye" : "bookmark") : "search"
-    )}<h2>${title}</h2><p>${msg}</p><button class="secondary-button" id="reset">${
-      emptyList ? "Discover movies" : "Reset filters"
-    }</button>`;
+    $("#empty").innerHTML = `${icon("search")}<h2>No matching movies</h2>
+      <p>Try a different score, runtime, year, genre, or streaming service.</p>
+      <button class="secondary-button" id="reset">Reset filters</button>`;
     $("#reset").onclick = () => {
-      if (emptyList) goTo("discover");
-      else {
-        switchView(state.view);
-        state.score = 81;
-        state.unseen = false;
-        $("#unseen").checked = false;
-        syncSearch();
-        render();
-      }
+      switchView("discover");
+      state.score = 81;
+      state.unseen = false;
+      $("#unseen").checked = false;
+      syncSearch();
+      render();
     };
   }
-  function render() {
-    const list =
-      state.view === "discover"
-        ? catalog.movies
-        : Array.from(library, ([id]) => movieById(id));
-    visible = list.filter((m) => matches(m)).sort(order);
-    $("#section-title").textContent = state.view === "discover" && singleYear() ? `${singleYear()} releases` : viewNames[state.view];
-    $("#movie-count").textContent = `${fmt(visible.length)} ${
-      visible.length === 1 ? "movie" : "movies"
-    }`;
-    $("#unseen-control").hidden = state.view === "seen";
+  function renderDiscoverFilters() {
     $("#score-source").value = state.meter;
     $("#minimum-score").value = String(state.score);
-    $("#sort").value = $("#filter-sort").value = state.sort;
+    $("#filter-sort").value = state.sort;
     $("#show-results").textContent = "Show " + $("#movie-count").textContent;
     for (const picker of document.querySelectorAll("[data-count-for]")) {
       const key = picker.dataset.countFor;
@@ -465,6 +434,22 @@
       if (option.dataset.store)
         option.hidden = option.disabled = !state.includePaid;
     }
+  }
+  function render() {
+    const discover = state.view === "discover";
+    if (discover) {
+      visible = catalog.movies.filter((movie) => matchesDiscoverFilters(movie));
+    } else {
+      const flag = state.view === "seen" ? "seen" : "saved";
+      visible = Array.from(library.values())
+        .filter((entry) => entry[flag])
+        .map((entry) => movieById(entry.movie.id));
+    }
+    visible.sort(order);
+    $("#section-title").textContent = discover && singleYear() ? `${singleYear()} releases` : viewNames[state.view];
+    $("#movie-count").textContent = `${fmt(visible.length)} ${visible.length === 1 ? "movie" : "movies"}`;
+    $("#sort").value = state.sort;
+    if (discover) renderDiscoverFilters();
     document.querySelectorAll(".nav-link").forEach((el) => {
       const active = el.dataset.view === state.view;
       el.classList.toggle("active", active);
@@ -480,7 +465,7 @@
     }
     $("#movies").innerHTML = visible.slice(0, state.limit).map(card).join("");
     $("#empty").hidden = visible.length > 0;
-    if (!visible.length) renderEmpty(list);
+    if (!visible.length) renderEmpty();
     renderPagination();
   }
   function renderPagination() {
@@ -696,7 +681,8 @@
       const shelf = $("#movies");
       const original = shelf.querySelector(`[data-id="${CSS.escape(detailId)}"]`);
       const neighbor = shelf.children[Math.min(detailPosition, shelf.children.length - 1)];
-      const target = (original || neighbor)?.querySelector(".poster-open") || $("#open-filters");
+      const target = (original || neighbor)?.querySelector(".poster-open")
+        || $(state.view === "discover" ? "#open-filters" : "#sort");
       target.focus({ preventScroll: true });
     }
     detailId = null;
@@ -891,6 +877,7 @@
   document.addEventListener("keydown", (event) => {
     if (
       event.key === "/" &&
+      state.view === "discover" &&
       !dialog.open &&
       !yearDialog.open &&
       !filtersDialog.open &&
