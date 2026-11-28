@@ -20,7 +20,8 @@ class Discovery(unittest.TestCase):
         early = listing("early", 1930, "Sample")
         modern = listing("later", 2022, "Another", "tt123")
         search = Mock()
-        search.annual.return_value = [{"movies": [hit("early", 1930, "Sample")]}]
+        early_hit = {**hit("early", 1930, "Sample"), "score": 80, "audience": 80}
+        search.annual.return_value = [{"movies": [early_hit]}]
         search.titles.return_value = [(("Another", 2022), [hit("later", 2022, "Another")])]
         groups = [[dict(content={}, movie=early)], [dict(content={}, movie=modern)]]
         movies, paths, hints, coverage = screen_offers(
@@ -42,7 +43,7 @@ class Discovery(unittest.TestCase):
 
     def test_restores_previously_verified_offered_film_missing_from_both_indexes(self):
         m = listing("film", 1950, "Sample")
-        old = {**m, "rtPath": "/m/film", "rtScorecard": {"title": "Sample", "score": 90, "audience": 90}}
+        old = {**m, "rtPath": "/m/film", "rtScorecard": {"title": "Sample", "score": 79, "audience": 80}}
         search = Mock()
         search.annual.return_value = []
         search.titles.return_value = []

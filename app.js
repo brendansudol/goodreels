@@ -103,6 +103,7 @@
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
   const displayTitle = (movie) => movie.rtScorecard?.title || movie.rtTitle || movie.title;
+  const watchlistActionLabel = (saved) => saved ? "Remove from watchlist" : "Add to watchlist";
   const localPosters = new Set(window.GOODREEL_POSTERS || []);
   const moviesById = new Map(catalog.movies.map((m) => [m.id, m]));
   const colors = {
@@ -238,6 +239,10 @@
     if (state.meter !== "both") return rating(m, state.meter);
     return Number.isInteger(m.score) && Number.isInteger(m.audience) ? Math.min(m.score, m.audience) : null;
   }
+  function meetsMinimumScore(m, minimum) {
+    const score = qualifyingScore(m);
+    return Number.isInteger(score) && score >= minimum;
+  }
   const meterLabel = () => state.meter === "both" ? "Both meters" : meters[state.meter].label;
   function countMinimum(m, meter) {
     return m.rtScorecard?.[meters[meter].countField] ?? m.archivedCounts?.[meters[meter].field]?.count;
@@ -266,6 +271,7 @@
   function card(m) {
     const id = esc(m.id);
     const title = esc(displayTitle(m));
+    const saved = !!library.get(m.id)?.saved;
     return `<article class="movie-card" data-id="${id}">
       <h2 class="card-heading" aria-labelledby="card-title-${id}">
         <button type="button" class="poster-open" data-action="detail" aria-haspopup="dialog"
@@ -277,6 +283,8 @@
           </span>
         </button>
       </h2>
+      ${state.view === "discover" ? `<button type="button" class="card-watchlist" data-action="saved"
+        aria-label="Save ${title} to watchlist" aria-pressed="${saved}" title="${watchlistActionLabel(saved)}">${icon("bookmark")}</button>` : ""}
     </article>`;
   }
   function switchView(view, params = new URLSearchParams()) {
@@ -291,7 +299,8 @@
       state.minCounts[key] = meter.cutoffs.find((n) => String(n) === override) ?? meter.defaultCount;
     }
     const min = Number(filters.get("min"));
-    state.score = [81, 90].includes(min) ? min : discover ? 90 : 81;
+    // Older shared links used min=81 for the lower score filter.
+    state.score = !discover || min === 80 || min === 81 ? 80 : 90;
     const length = filters.get("runtime");
     state.runtime = Object.hasOwn(runtimeRanges, length) ? length : "";
     $("#runtime").value = state.runtime;
@@ -324,13 +333,12 @@
     const sortPicker = $(".sort-picker");
     const sortContainer = $(discover ? ".shelf-footer" : ".section-top");
     if (sortPicker.parentElement !== sortContainer) sortContainer.append(sortPicker);
-    if (!discover) syncSearch();
+    if (!discover || min === 81) syncSearch();
     render();
   }
   function matchesDiscoverFilters(m, includePaid = state.includePaid, applyMinCounts = true) {
     if (state.unseen && library.get(m.id)?.seen) return false;
-    const value = qualifyingScore(m);
-    if (!Number.isInteger(value) || value < state.score) return false;
+    if (!meetsMinimumScore(m, state.score)) return false;
     if (applyMinCounts && meterGroups[state.meter].some((meter) =>
       state.minCounts[meter] > 0 && !(countMinimum(m, meter) >= state.minCounts[meter])
     )) return false;
@@ -379,7 +387,7 @@
       const seen = state.view === "seen";
       $("#empty").innerHTML = `${icon(seen ? "eye" : "bookmark")}
         <h2>${seen ? "Your viewing history starts here" : "Your watchlist is empty"}</h2>
-        <p>${seen ? "Mark movies as seen to keep track of what you’ve watched." : "Open a movie and choose Add to watchlist to save it for later."}</p>
+        <p>${seen ? "Mark movies as seen to keep track of what you’ve watched." : "Select the bookmark on a poster in Discover to save it here."}</p>
         <button type="button" class="secondary-button" data-view="discover">Discover movies</button>`;
       return;
     }
@@ -402,7 +410,7 @@
       <button class="secondary-button" id="reset">Reset filters</button>`;
     $("#reset").onclick = () => {
       switchView("discover");
-      state.score = 81;
+      state.score = 80;
       state.unseen = false;
       $("#unseen").checked = false;
       syncSearch();
@@ -445,6 +453,13 @@
       if (active) el.setAttribute("aria-current", "page");
       else el.removeAttribute("aria-current");
     });
+    renderLibraryCounts();
+    $("#movies").innerHTML = visible.slice(0, state.limit).map(card).join("");
+    $("#empty").hidden = visible.length > 0;
+    if (!visible.length) renderEmpty();
+    renderPagination();
+  }
+  function renderLibraryCounts() {
     for (const [selector, flag] of [
       ["#watch-count", "saved"],
       ["#seen-count", "seen"],
@@ -452,10 +467,6 @@
       const count = Array.from(library.values()).filter((v) => v[flag]).length;
       $(selector).textContent = count ? fmt(count) : "";
     }
-    $("#movies").innerHTML = visible.slice(0, state.limit).map(card).join("");
-    $("#empty").hidden = visible.length > 0;
-    if (!visible.length) renderEmpty();
-    renderPagination();
   }
   function renderPagination() {
     $("#more-wrap").hidden = visible.length <= state.limit;
@@ -494,7 +505,16 @@
         ? message
         : `${message} for this session. Browser storage is unavailable.`
     );
-    render();
+    if (state.view === "discover" && flag === "saved") {
+      const bookmark = $(`#movies [data-id="${CSS.escape(id)}"] .card-watchlist`);
+      if (bookmark) {
+        bookmark.setAttribute("aria-pressed", String(row.saved));
+        bookmark.title = watchlistActionLabel(row.saved);
+      }
+      renderLibraryCounts();
+    } else {
+      render();
+    }
     if (detailId === id && dialog.open) updateDetailActions(row);
   }
   function showDialog(name) {
@@ -567,7 +587,7 @@
     seen.setAttribute("aria-pressed", String(!!row.seen));
     seen.innerHTML = icon(row.seen ? "check" : "eye") + (row.seen ? "Seen · mark unseen" : "Mark as seen");
     saved.setAttribute("aria-pressed", String(!!row.saved));
-    saved.innerHTML = icon(row.saved ? "saved" : "bookmark") + (row.saved ? "Remove from watchlist" : "Add to watchlist");
+    saved.innerHTML = icon(row.saved ? "saved" : "bookmark") + watchlistActionLabel(row.saved);
   }
   function showDetails(m) {
     detailId = m.id;
@@ -592,8 +612,8 @@
           <dl class="detail-ratings">${detailMeters.map(meter => detailRating(m, meter)).join("")}</dl>
           ${viewingOptions(m, current)}
           <div class="detail-actions">
-            <button type="button" class="primary-button" data-action="seen"></button>
-            <button type="button" class="secondary-button" data-action="saved"></button>
+            <button type="button" class="primary-button" data-action="saved"></button>
+            <button type="button" class="secondary-button" data-action="seen"></button>
           </div>
         </div>
       </div>
@@ -648,7 +668,7 @@
     }
     else if (["seen", "saved"].includes(action)) {
       toggle(id, action);
-      dialog.querySelector(`[data-action="${action}"]`)?.focus({ preventScroll: true });
+      el.focus({ preventScroll: true });
     }
   });
   $("#open-filters").onclick = () => filtersDialog.showModal();
@@ -731,7 +751,7 @@
       if (state.minCounts[key] !== meter.defaultCount) url.searchParams.set(meter.param, state.minCounts[key]);
       else url.searchParams.delete(meter.param);
     }
-    if (state.score !== (state.view === "discover" ? 90 : 81)) url.searchParams.set("min", state.score);
+    if (state.view === "discover" && state.score !== 90) url.searchParams.set("min", state.score);
     else url.searchParams.delete("min");
     if (state.runtime) url.searchParams.set("runtime", state.runtime);
     else url.searchParams.delete("runtime");
@@ -905,14 +925,18 @@
   );
   function catalogInfo() {
     detailId = null;
+    const scoreTotals = Array.from($("#minimum-score").options, (option) => {
+      const minimum = Number(option.value);
+      const count = catalog.movies.filter((movie) => meetsMinimumScore(movie, minimum)).length;
+      return `<dt>${meterLabel()} · ${esc(option.label)}</dt><dd>${fmt(count)} movies</dd>`;
+    });
     dialogBody.innerHTML = `<div class="info-body"><h2>About the catalog</h2>
       <dl>
         <dt>Scores</dt><dd><a href="https://www.rottentomatoes.com/about" target="_blank" rel="noopener noreferrer">Rotten Tomatoes</a></dd>
         <dt>U.S. availability</dt><dd><a href="https://www.justwatch.com/us" target="_blank" rel="noopener noreferrer">JustWatch</a></dd>
         <dt>Catalog updated</dt><dd>${date(catalog.updated)}</dd>
         <dt>U.S. listings checked</dt><dd>${date(catalog.offersUpdated || catalog.updated)}</dd>
-        <dt>${meterLabel()} · over 80%</dt><dd>${fmt(catalog.movies.filter((m) => qualifyingScore(m) > 80).length)} movies</dd>
-        <dt>${meterLabel()} · 90% and up</dt><dd>${fmt(catalog.movies.filter((m) => qualifyingScore(m) >= 90).length)} movies</dd>
+        ${scoreTotals.join("")}
       </dl></div>`;
     showDialog("About the catalog");
   }

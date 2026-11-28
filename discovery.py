@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 
+from audience_catalog import MIN_SCORE, has_qualifying_score
 from review_counts import confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys, normalized, rejected_paths
 
 
@@ -113,7 +114,7 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
             prior_card = prior.get('rtScorecard', {})
             same_listing = prior.get('imdbId') == m.get('imdbId') and prior.get('path') == m.get('path')
             if (not card and prior.get('rtPath') and same_listing and prior['rtPath'] not in rejected_paths(m)
-                    and max(prior_card.get('score') or 0, prior_card.get('audience') or 0) > 80):
+                    and has_qualifying_score(prior_card)):
                 # Keep an independently verified film in the queue while the
                 # offer remains live, even if both discovery indexes drop it.
                 candidates[movie_id] = dict(item)
@@ -127,11 +128,11 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 candidates[movie_id] = dict(item)
                 paths[movie_id] = path
                 hints.setdefault(path, 1)
-            if hit and max(hit.get('score') or 0, hit.get('audience') or 0) > 80:
+            if hit and has_qualifying_score(hit):
                 candidates[movie_id] = dict(item)
                 path = hit['rtPath']
                 paths[movie_id] = path
-                both = min(hit.get('score') or 0, hit.get('audience') or 0) > 80
+                both = min(hit.get('score') or 0, hit.get('audience') or 0) >= MIN_SCORE
                 hints[path] = min(hints.get(path, 2), 0 if both else 1)
                 tally['nominatedBoth' if both else 'nominatedSingle'] += 1
             elif movie_id not in candidates:

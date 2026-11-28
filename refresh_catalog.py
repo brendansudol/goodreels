@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from audience_catalog import identities, rated_movies, read_json
+from audience_catalog import MIN_SCORE, has_qualifying_score, identities, rated_movies, read_json
 from audit_store_products import lookup_products
 from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
                            apply_scorecard, confirmed, film_paths, missing_qualifying_count, offer_product,
@@ -109,7 +109,7 @@ def graphql(query, variables):
     return result["data"]
 
 
-def fetch_page(score_range=(81, 100), packages=None, after="", size=100, genre_filter=None):
+def fetch_page(score_range=(MIN_SCORE, 100), packages=None, after="", size=100, genre_filter=None):
     filters = {"packages": packages or PACKAGES, "monetizationTypes": ["FLATRATE", "RENT", "BUY"], "objectTypes": ["MOVIE"]}
     if score_range is not None:
         filters["tomatoMeter"] = {"min": score_range[0], "max": score_range[1]}
@@ -184,7 +184,7 @@ def movie(node, audience=None, *, allow_unrated=False):
     if from_browse:
         score = audience.get("score")
     rt = audience or {}
-    if not allow_unrated and max(score or 0, rt.get("score") or 0, rt.get("audience") or 0) <= 80:
+    if not allow_unrated and max(score or 0, rt.get("score") or 0, rt.get("audience") or 0) < MIN_SCORE:
         return None
     urls = {o["package"]["shortName"]: o["standardWebURL"] for o in node["offers"]}
     streams = {}
@@ -328,7 +328,7 @@ def combine_reviewed_editions(catalog, previous, editions):
             continue
         if main.get("rtPath") != path or not main.get("rtScorecard"):
             # The reissue may be the only offered version this week.
-            if max(card.get("score") or 0, card.get("audience") or 0) > 80:
+            if has_qualifying_score(card):
                 listing["rtPath"] = path
                 apply_scorecard(listing, card)
                 apply_edition_details(listing, rule)
@@ -363,7 +363,7 @@ def verify_retention(groups, catalog, previous, id_map):
         card = old.get("rtScorecard", {})
         current = catalog.get(old["id"], {})
         if (not old.get("rtPath") or not card.get("title") or current.get("rtScorecard", {}).get("title")
-                or max(card.get("score") or 0, card.get("audience") or 0) <= 80):
+                or not has_qualifying_score(card)):
             continue
         rejection = current.get("rtRejectedPage", {})
         if rejection.get("path") == old["rtPath"] and rejection.get("checked", "") >= card.get("checked", ""):
@@ -394,7 +394,7 @@ def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limi
     added = 0
     for item in candidates.values():
         card = item.get("rtScorecard")
-        if card and (item["id"] in catalog or max(card.get("score") or 0, card.get("audience") or 0) > 80):
+        if card and (item["id"] in catalog or has_qualifying_score(card)):
             added += item["id"] not in catalog
             catalog[item["id"]] = item
     print(f"{notice} Added {added:,} scorecard-confirmed movies from the offer census.", flush=True)
@@ -486,7 +486,7 @@ def apply_browse(item, record):
 def add_audience(catalog, ratings, previous=None):
     if previous is None:
         previous = previous_movies()
-    remaining = {imdb: r for imdb, r in ratings.items() if max(r.get("audience") or 0, r.get("score") or 0) > 80}
+    remaining = {imdb: r for imdb, r in ratings.items() if has_qualifying_score(r)}
     for item in catalog.values():
         imdb = item["imdbId"]
         if imdb in ratings:
@@ -496,7 +496,7 @@ def add_audience(catalog, ratings, previous=None):
     # Some verified scorecards never appear in RT's capped discovery feeds.
     # Recheck the same listing's US offers before carrying those films forward.
     saved = {m["id"]: m for m in previous if m["id"] not in catalog and m.get("rtPath")
-             and max((m.get("rtScorecard", {}).get(k) or 0) for k in ("score", "audience")) > 80}
+             and has_qualifying_score(m.get("rtScorecard", {}))}
     known_ids = {m["imdbId"]: m["id"] for m in previous if m.get("imdbId") in remaining}
     titles = sorted({r["title"] for imdb, r in remaining.items() if imdb not in known_ids})
     print(f"Checking U.S. availability for {len(remaining):,} more RT-rated movies.", flush=True)
@@ -524,7 +524,7 @@ def add_audience(catalog, ratings, previous=None):
 def save(catalog, snapshot=None, coverage=None):
     if not catalog:
         raise ValueError("The source returned no eligible movies.")
-    if not snapshot and not any((m.get("audience") or 0) > 80 for m in catalog.values()):
+    if not snapshot and not any((m.get("audience") or 0) >= MIN_SCORE for m in catalog.values()):
         raise ValueError("No verified audience scores with U.S. offers were found.")
     now = datetime.now(timezone.utc).isoformat()
     data = {**(snapshot or {}), "updated": now, "region": "US",
@@ -565,11 +565,11 @@ def default_shelf_status(movie, minimum):
 
 def report_shelf_changes(previous, catalog, out):
     from collections import Counter
-    for minimum in (81, 90):
+    for minimum in (MIN_SCORE, 90):
         old = {m["id"] for m in previous if default_shelf_status(m, minimum) == "Eligible"}
         new = {i for i, m in catalog.items() if default_shelf_status(m, minimum) == "Eligible"}
         reasons = Counter(default_shelf_status(catalog.get(i), minimum) for i in old - new)
-        print(f"Both meters ≥{minimum}% with 40+ critics and 50+ audience ratings: "
+        print(f"Both meters · {minimum}% and up with 40+ critics and 50+ audience ratings — "
               f"{len(old):,} → {len(new):,} ({len(new - old):,} added, {len(old - new):,} removed).", file=out)
         for reason, n in sorted(reasons.items()):
             print(f"- {reason}: {n:,}", file=out)
@@ -614,9 +614,9 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
     if not scores_only or list(catalog.values()) != previous:
         save(catalog, snapshot if scores_only else None, coverage)
     print(notice, flush=True)
-    both = [m for m in catalog.values() if min(m.get("score") or 0, m.get("audience") or 0) > 80]
+    both = [m for m in catalog.values() if min(m.get("score") or 0, m.get("audience") or 0) >= MIN_SCORE]
     gaps = sum(missing_qualifying_count(m) for m in both)
-    summary = f"Both meters over 80%: {len(both):,} movies, {gaps:,} missing at least one review count."
+    summary = f"Both meters · {MIN_SCORE}% and up — {len(both):,} movies, {gaps:,} missing at least one review count."
     if coverage:
         years = coverage["years"].values()
         summary += (f" Last offer census ({coverage['checked']}): {sum(y['offered'] for y in years):,} offered, "

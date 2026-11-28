@@ -56,7 +56,7 @@ class Scores(unittest.TestCase):
             self.assertEqual(result["pageInfo"]["endCursor"], "MTQ=")
 
     def test_unchecked_movies_with_two_qualifying_scores_get_checked_first(self):
-        palm = film(score=95, audience=89, rtPath="/m/palm", popularity=1)
+        palm = film(score=80, audience=80, rtPath="/m/palm", popularity=1)
         jobs = {"/m/palm": [palm]}
         for i in range(5):
             path = f"/m/other_{i}"
@@ -147,13 +147,15 @@ class Scores(unittest.TestCase):
     def test_browse_preserves_each_published_meter(self):
         rows=[{"mediaUrl":"/m/critic_only","title":"Critic only","criticsScore":{"score":"92"}},
               {"mediaUrl":"/m/aud_only","title":"Audience only","audienceScore":{"score":94}},
-              {"mediaUrl":"/m/both","title":"Both","criticsScore":{"score":89},"audienceScore":{"score":0}}]
+              {"mediaUrl":"/m/both","title":"Both","criticsScore":{"score":80},"audienceScore":{"score":0}},
+              {"mediaUrl":"/m/lower","title":"Lower","criticsScore":{"score":79}}]
         with patch.object(audience,"browse_page",return_value={"grid":{"list":rows},"pageInfo":{}}):
             result=audience.browse("","critic")
         self.assertEqual(result["/m/critic_only"]["score"],92)
         self.assertNotIn("audience",result["/m/critic_only"])
         self.assertEqual(result["/m/aud_only"]["audience"],94)
         self.assertEqual(result["/m/both"]["audience"],0)
+        self.assertNotIn("/m/lower",result)
         m=film(score=None)
         refresh.apply_browse(m,result["/m/critic_only"])
         self.assertEqual((m["score"],m["audience"]),(92,95))
@@ -283,10 +285,16 @@ class Scores(unittest.TestCase):
             rebuilt = {}
             collect(rebuilt, list(catalog.values()), 0, Path(directory) / "empty")
             self.assertEqual(rebuilt, catalog)
-            with patch.object(rt, "fetch_scorecard", return_value=primary(score=80, audience=70, director="Jane Doe")):
-                below = {}
-                collect(below, [], 1, Path(directory) / "low")
-                self.assertEqual(below, {})
+            for score, audience_score, expected in [
+                (80, 79, {"verified", "low-jw"}),
+                (79, 80, {"verified", "low-jw"}),
+                (79, 79, set()),
+            ]:
+                card = primary(score=score, audience=audience_score, director="Jane Doe")
+                with self.subTest(score=score, audience=audience_score), patch.object(rt, "fetch_scorecard", return_value=card):
+                    selected = {}
+                    collect(selected, [], 1, Path(directory) / f"{score}-{audience_score}")
+                    self.assertEqual(set(selected), expected)
 
     def test_year_listing_pages_keep_unscored_movies_and_deduplicate(self):
         def page(ids, next_page=False):
@@ -316,7 +324,7 @@ class Scores(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in spool], [[unknown]])
 
     def test_still_offered_verified_movie_cannot_disappear_silently(self):
-        old = film(rtScorecard=primary(checked="2026-11-20"))
+        old = film(score=80, audience=None, rtScorecard=primary(score=80, audience=None, checked="2026-11-20"))
         with patch.object(refresh, "movie", return_value=old):
             with self.assertRaisesRegex(ValueError, "still-offered"):
                 refresh.verify_retention([[{"id": old["id"]}]], {}, [old], {old["rtPath"]: old["imdbId"]})
@@ -327,14 +335,14 @@ class Scores(unittest.TestCase):
             refresh.verify_retention([[{"id": old["id"]}]], {}, [old], {old["rtPath"]: old["imdbId"]})
 
     def test_weekly_default_shelf_uses_both_cutoffs_and_count_fallback(self):
-        movie = film(score=90, audience=89, rtScorecard={"criticReviews": None, "audienceCountMin": 50},
+        movie = film(score=90, audience=80, rtScorecard={"criticReviews": None, "audienceCountMin": 50},
                      archivedCounts={"score": {"count": 40}})
-        self.assertEqual(refresh.default_shelf_status(movie, 81), "Eligible")
+        self.assertEqual(refresh.default_shelf_status(movie, 80), "Eligible")
         self.assertEqual(refresh.default_shelf_status(movie, 90), "Score below cutoff")
         movie["rtScorecard"]["audienceCountMin"] = 0
-        self.assertEqual(refresh.default_shelf_status(movie, 81), "Review count below minimum")
+        self.assertEqual(refresh.default_shelf_status(movie, 80), "Review count below minimum")
         movie["rtScorecard"].pop("audienceCountMin")
-        self.assertEqual(refresh.default_shelf_status(movie, 81), "Missing review count")
+        self.assertEqual(refresh.default_shelf_status(movie, 80), "Missing review count")
 
     def test_complete_year_union_refuses_a_missing_offered_listing(self):
         with patch.object(refresh, "source_totals", return_value=(3, 2)), \
@@ -345,7 +353,7 @@ class Scores(unittest.TestCase):
                 list(refresh.discovery_groups())
 
     def test_returning_audience_only_film_rechecks_offers(self):
-        old=film(rtScorecard=primary(audience=96))
+        old=film(score=None, audience=80, rtScorecard=primary(score=None, audience=80))
         source={"tm1":old}
         node={"id":"tm1","content":{"title":"Example","originalTitle":"Example","originalReleaseYear":2024,
               "fullPath":old["path"],"scoring":{"tomatoMeter":None,"tmdbPopularity":1},
@@ -356,7 +364,7 @@ class Scores(unittest.TestCase):
             new={}
             refresh.add_audience(new,{},list(source.values()))
             details.assert_called_once_with(["tm1"])
-            self.assertEqual(new["tm1"]["audience"],96)
+            self.assertEqual(new["tm1"]["audience"],80)
             self.assertEqual(new["tm1"]["services"],{"Netflix":"https://www.netflix.com/title/123"})
             self.assertEqual(new["tm1"]["stores"],{})
             node["offers"] = []

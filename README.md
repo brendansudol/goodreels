@@ -15,10 +15,10 @@ The server uses the Python standard library. Keep its Terminal window open while
 
 ## Browse the shelf
 
-- Open **Filters** to choose the Tomatometer, the Popcornmeter, or both. **Both** requires each score to meet the selected threshold. The default minimums are 40 critic reviews and 50 audience ratings. **Any count** includes movies with a small or unknown count.
+- Open **Filters** to choose **80% and up** or **90% and up** for the Tomatometer, the Popcornmeter, or both. **Both meters** requires each score to meet the selected minimum. The default minimums are 40 critic reviews and 50 audience ratings. **Any count** includes movies with a small or unknown count.
 - Choose a release year and use the arrows to move between years with your filters in place. **Custom range** accepts a start year, an end year, or both.
 - Turn on **Include rentals and purchases** for digital store offers. Sort by **Most audience ratings** to see widely rated movies first. For a count such as 5,000+, Goodreels sorts using 5,000.
-- Open a poster for full scores, review counts, and viewing options. Use **Add to watchlist** or **Mark as seen** there. **Unseen only** hides movies you have marked as seen.
+- In **Discover**, use a poster’s bookmark to add or remove the movie from your watchlist. Open the poster to see scores, review counts, and viewing options or to mark the movie as seen. **Unseen only** hides movies you have marked as seen.
 
 Watchlist and seen history live in browser storage. The public site and the local site each keep their own library in the browser profile you use.
 

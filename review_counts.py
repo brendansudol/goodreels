@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from audience_catalog import AGENT
+from audience_catalog import AGENT, MIN_SCORE
 from rt_index import load_path_index, slug_key, YEAR_SUFFIX
 
 SCORECARD = re.compile(rb'<script\b[^>]*\bid="media-scorecard-json"[^>]*>(.*?)</script>', re.S)
@@ -404,7 +404,7 @@ def candidate_paths(movie, index=None):
 
 def missing_qualifying_count(movie):
     card, archive = movie.get("rtScorecard", {}), movie.get("archivedCounts", {})
-    return any((movie.get(meter) or 0) > 80 and card.get(count) is None and archive.get(meter, {}).get("count") is None
+    return any((movie.get(meter) or 0) >= MIN_SCORE and card.get(count) is None and archive.get(meter, {}).get("count") is None
                for meter, count in (("score", "criticReviews"), ("audience", "audienceCountMin")))
 
 
@@ -413,7 +413,7 @@ def priority(movie):
     lower_score = min(movie.get("score") or 0, movie.get("audience") or 0)
     if missing_count and lower_score >= 90:
         return 0
-    if missing_count and lower_score > 80:
+    if missing_count and lower_score >= MIN_SCORE:
         return 1
     if missing_count:
         return 2

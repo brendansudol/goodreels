@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 RT = "https://www.rottentomatoes.com/cnapi/browse/movies_at_home/"
 IDENTITIES = "https://query.wikidata.org/sparql"
 AGENT = "Goodreels/1.0 (local streaming movie guide)"
+MIN_SCORE = 80
 REQUEST_INTERVAL = {"apis.justwatch.com": 1.25, "www.rottentomatoes.com": 0.5}
 _next_request = defaultdict(float)
 _request_lock = Lock()
@@ -152,6 +153,10 @@ def browse_page(path, cursor=None):
     return left
 
 
+def has_qualifying_score(record):
+    return max(record.get("score") or 0, record.get("audience") or 0) >= MIN_SCORE
+
+
 def browse(partition, ranking="audience"):
     path = (partition + "~" if partition else "") + "sort:" + ranking + "_highest"
     cursor = None
@@ -161,7 +166,7 @@ def browse(partition, ranking="audience"):
         entries = page["grid"]["list"]
         for row in entries:
             ranked = (row.get("criticsScore" if ranking == "critic" else "audienceScore") or {}).get("score")
-            if str(ranked).isdigit() and int(ranked) < 81:
+            if str(ranked).isdigit() and int(ranked) < MIN_SCORE:
                 return scores
             slug = row.get("mediaUrl", "")
             if not re.fullmatch(r"/m/[A-Za-z0-9_\-]+", slug):
