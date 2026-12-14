@@ -101,6 +101,56 @@ class Scores(unittest.TestCase):
         with patch.object(audience.time, "time", return_value=30):
             self.assertEqual(audience.retry_delay(error, 0), 90)
 
+    def test_justwatch_resumes_the_same_page_after_four_429s_and_stays_slower(self):
+        url = "https://apis.justwatch.com/graphql"
+        now = 0
+        waits = []
+
+        def sleep(seconds):
+            nonlocal now
+            waits.append(seconds)
+            now += seconds
+
+        def page():
+            response = io.BytesIO(b'{"data":{"popularTitles":{"totalCount":5}}}')
+            response.headers = {}
+            return response
+
+        failures = [HTTPError(url, 429, "Too many requests", headers, io.BytesIO())
+                    for headers in ({}, {"Retry-After": "150"}, {}, {})]
+        with patch.dict(audience._next_request, clear=True), patch.dict(audience._request_interval), \
+             patch.object(audience, "time") as clock, patch.object(audience, "urlopen") as get:
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = sleep
+            get.side_effect = [page(), *failures, page(), page()]
+            refresh.fetch_page(None)
+            self.assertEqual(refresh.fetch_page(None, after="cursor")["totalCount"], 5)
+            refresh.fetch_page(None, after="next")
+            self.assertEqual(waits, [2.25, 60, 150, 240, 480, 4])
+            self.assertEqual(get.call_args_list[1:6], [get.call_args_list[1]] * 5)
+            self.assertEqual(audience._request_interval["www.rottentomatoes.com"], 0.5)
+
+    def test_persistent_justwatch_throttle_stops_before_the_next_batch(self):
+        url = "https://apis.justwatch.com/graphql"
+        ratings = {str(i): {"title": str(i), "score": 95} for i in range(25)}
+        with patch.dict(audience._next_request, clear=True), patch.dict(audience._request_interval), \
+             patch.object(audience, "wait_for_source"), patch.object(audience, "urlopen") as get:
+            get.side_effect = [HTTPError(url, 429, "Too many requests", {}, io.BytesIO()) for _ in range(6)]
+            with self.assertRaises(HTTPError) as failure:
+                refresh.add_audience({}, ratings, [])
+            self.assertEqual(failure.exception.code, 429)
+            self.assertEqual(get.call_count, 6)
+            self.assertEqual(get.call_args_list, [get.call_args_list[0]] * 6)
+
+    def test_extra_attempts_are_specific_to_justwatch_rate_limits(self):
+        for url, code in [("https://apis.justwatch.com/graphql", 503), (audience.RT, 429)]:
+            with self.subTest(url=url, code=code), patch.dict(audience._next_request, clear=True), \
+                 patch.object(audience, "wait_for_source"), patch.object(audience, "urlopen") as get:
+                get.side_effect = [HTTPError(url, code, "Unavailable", {}, io.BytesIO()) for _ in range(4)]
+                with self.assertRaises(HTTPError):
+                    audience.read_json(url)
+                self.assertEqual(get.call_count, 4)
+
     def test_visible_meters_and_unavailable_values(self):
         page=(Path(__file__).parent/"fixtures"/"no-other-land.html").read_bytes()
         self.assertEqual(rt.parse_scorecard(json.loads(rt.SCORECARD.search(page)[1])), {

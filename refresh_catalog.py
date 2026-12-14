@@ -500,25 +500,26 @@ def add_audience(catalog, ratings, previous=None):
     known_ids = {m["imdbId"]: m["id"] for m in previous if m.get("imdbId") in remaining}
     titles = sorted({r["title"] for imdb, r in remaining.items() if imdb not in known_ids})
     print(f"Checking U.S. availability for {len(remaining):,} more RT-rated movies.", flush=True)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        for candidates in pool.map(search_batch, batches(titles, 12)):
-            for node_id, imdb in candidates:
-                if imdb in remaining:
-                    known_ids.setdefault(imdb, node_id)
-        listings = sorted(set(known_ids.values()) | set(saved))
-        print(f"Checking current streaming offers for {len(listings):,} matched movies.", flush=True)
-        for nodes in pool.map(detail_batch, batches(listings, 20)):
-            for node in nodes:
-                imdb = (node["content"]["externalIds"] or {}).get("imdbId")
-                record = remaining.get(imdb)
-                old = saved.get(node["id"], {})
-                if (not record and old and imdb == old.get("imdbId")
-                        and node["content"]["fullPath"] == old.get("path")):
-                    record = {**old["rtScorecard"], "rtPath": old["rtPath"]}
-                if record:
-                    item = movie(node, record)
-                    if item:
-                        catalog[item["id"]] = item
+    # All batches use the same JustWatch quota. Finish each one before starting
+    # the next so a prolonged rate limit stops the queue immediately.
+    for group in batches(titles, 12):
+        for node_id, imdb in search_batch(group):
+            if imdb in remaining:
+                known_ids.setdefault(imdb, node_id)
+    listings = sorted(set(known_ids.values()) | set(saved))
+    print(f"Checking current streaming offers for {len(listings):,} matched movies.", flush=True)
+    for group in batches(listings, 20):
+        for node in detail_batch(group):
+            imdb = (node["content"]["externalIds"] or {}).get("imdbId")
+            record = remaining.get(imdb)
+            old = saved.get(node["id"], {})
+            if (not record and old and imdb == old.get("imdbId")
+                    and node["content"]["fullPath"] == old.get("path")):
+                record = {**old["rtScorecard"], "rtPath": old["rtPath"]}
+            if record:
+                item = movie(node, record)
+                if item:
+                    catalog[item["id"]] = item
 
 
 def save(catalog, snapshot=None, coverage=None):

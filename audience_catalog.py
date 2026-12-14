@@ -20,7 +20,9 @@ RT = "https://www.rottentomatoes.com/cnapi/browse/movies_at_home/"
 IDENTITIES = "https://query.wikidata.org/sparql"
 AGENT = "Goodreels/1.0 (local streaming movie guide)"
 MIN_SCORE = 80
-REQUEST_INTERVAL = {"apis.justwatch.com": 1.25, "www.rottentomatoes.com": 0.5}
+JUSTWATCH_HOST = "apis.justwatch.com"
+JUSTWATCH_BACKOFF = (60, 120, 240, 480, 900)
+_request_interval = {JUSTWATCH_HOST: 2.25, "www.rottentomatoes.com": 0.5}
 _next_request = defaultdict(float)
 _request_lock = Lock()
 
@@ -32,7 +34,7 @@ def wait_for_source(host):
             now = time.monotonic()
             delay = _next_request[host] - now
             if delay <= 0:
-                _next_request[host] = now + REQUEST_INTERVAL.get(host, 0)
+                _next_request[host] = now + _request_interval.get(host, 0)
                 return
         time.sleep(delay)
 
@@ -62,7 +64,8 @@ def read_json(url, body=None):
         headers["Content-Type"] = "application/json"
     request = Request(url, None if body is None else json.dumps(body).encode(), headers)
     host = urlsplit(url).hostname
-    for attempt in range(4):
+    attempt = 0
+    while True:
         wait_for_source(host)
         try:
             with urlopen(request, timeout=90) as response:
@@ -74,14 +77,23 @@ def read_json(url, body=None):
                 gzip.BadGzipFile, EOFError, IncompleteRead) as exc:
             if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
                 raise
-            if attempt == 3:
+            throttled = host == JUSTWATCH_HOST and isinstance(exc, HTTPError) and exc.code == 429
+            if attempt >= (len(JUSTWATCH_BACKOFF) if throttled else 3):
                 if isinstance(exc, (URLError, TimeoutError)):
                     raise
-                raise InvalidSourceResponse(f"{url} returned unreadable JSON after four attempts: {exc}") from exc
+                raise InvalidSourceResponse(f"{url} returned unreadable JSON after {attempt + 1} attempts: {exc}") from exc
             delay = retry_delay(exc, attempt)
-            print(f"{host}: {exc}. Retrying in {delay:.0f}s.", flush=True)
+            pace = ""
             with _request_lock:
+                if throttled:
+                    # Repeatedly returning to full speed after a pause can exhaust
+                    # the next window. Keep the slower pace for this refresh.
+                    _request_interval[host] = min(4, _request_interval[host] + 1)
+                    delay = max(delay, JUSTWATCH_BACKOFF[attempt])
+                    pace = f" Spacing subsequent requests at least {_request_interval[host]:g}s apart."
                 _next_request[host] = max(_next_request[host], time.monotonic() + delay)
+            print(f"{host}: {exc}. Retrying in {delay:.0f}s.{pace}", flush=True)
+            attempt += 1
 
 
 def identities():

@@ -15,7 +15,8 @@ jobs:
   refresh:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Allow a slower JustWatch scan, its reconciliation retry and the scorecard pass.
+    timeout-minutes: 300
     permissions:
       contents: write
     steps:
