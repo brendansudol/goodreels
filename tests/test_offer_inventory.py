@@ -224,6 +224,33 @@ class OfferedInventoryTests(unittest.TestCase):
         self.assertEqual({n["id"] for n in result}, {"indexed", "extra"})
         self.assertEqual(supplemental, {"extra"})
 
+    def test_newly_dated_detail_is_rechecked_separately_and_cannot_cover_a_hole(self):
+        import refresh_catalog as refresh
+        indexed = {"id": "indexed", "content": {"originalReleaseYear": 2026}}
+        extra = {"id": "extra", "content": {"originalReleaseYear": 2026}}
+        snapshot = {"coverage": {"undatedListingIds": ["extra"]}}
+        def screen(groups, *args):
+            self.assertEqual([n["id"] for group in groups for n in group], ["indexed", "extra"])
+            return {}, {}, {}, {}
+        with patch.object(refresh, "inventory_batches", return_value=[(2026, 2026, [indexed])]), \
+             patch.object(refresh, "year_range_counts", return_value={(2026, 2026): 1}), \
+             patch.object(refresh, "graphql", return_value={"all0": {"totalCount": 1}, "dated0": {"totalCount": 1}}), \
+             patch.object(refresh, "previous_snapshot", return_value=snapshot), \
+             patch.object(refresh, "movie", return_value=extra), \
+             patch.object(refresh, "detail_batch", return_value=[extra]) as details, \
+             patch.object(refresh, "screen_offers", side_effect=screen), patch.object(refresh, "verify_discoveries"):
+            coverage = refresh.discover_offered(refresh.discovery_groups(), {}, {}, [], 0)
+            self.assertEqual(coverage["undatedListingIds"], [])
+            self.assertEqual(coverage["detailOnlyDatedIds"], ["extra"])
+            snapshot["coverage"] = coverage
+            self.assertEqual(refresh.discover_offered(refresh.discovery_groups(), {}, {}, [], 0), coverage)
+            self.assertEqual(details.call_count, 2)
+            with patch.object(refresh, "source_totals", return_value=(2, 2)):
+                with self.assertRaisesRegex(IncompleteInventory, "1 dated"):
+                    list(refresh.discovery_groups())
+            details.return_value = []
+            self.assertEqual(list(refresh.discovery_groups()), [[indexed], []])
+
     def test_incomplete_index_and_an_ambiguous_extra_may_not_mask_a_hole(self):
         def graphql(query, variables):
             if "sortBy: RELEASE_YEAR" in query:

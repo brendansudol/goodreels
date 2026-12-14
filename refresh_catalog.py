@@ -252,15 +252,21 @@ def discovery_groups(year=None):
         yield nodes
     totals_at_date_check = source_totals(graphql, PACKAGES)
 
+    dated_details = {}
+
     def prior_undated_details(found):
-        prior = previous_snapshot().get("coverage", {}).get("undatedListingIds", [])
-        for ids in batches(sorted(set(prior) - seen - found), 15):
+        coverage = previous_snapshot().get("coverage", {})
+        prior = set(coverage.get("undatedListingIds", [])) | set(coverage.get("detailOnlyDatedIds", []))
+        for ids in batches(sorted(prior - seen - found), 15):
             for node in detail_batch(ids):
                 if node["id"] not in ids or not movie(node, allow_unrated=True):
                     continue
                 if node["content"]["originalReleaseYear"]:
-                    raise IncompleteInventory(f"Previously undated {node['id']} is offered but missing from its new year")
-                yield node
+                    # A listing can acquire a year before it appears in browse.
+                    # It must never fill a hole in either source count.
+                    dated_details[node["id"]] = {**node, "_detailOnly": True}
+                else:
+                    yield node
 
     detail_only = set()
     unknown = undated_listings(graphql, fetch_page, recover_missing=prior_undated_details, detail_only=detail_only)
@@ -272,6 +278,9 @@ def discovery_groups(year=None):
                                   f"{totals_at_date_check} and {final_totals}")
     if detail_only:
         print(f"Rechecked {len(detail_only)} additional current undated offers outside the complete browse index.", flush=True)
+    if dated_details:
+        print(f"Rechecked {len(dated_details)} additional current dated offers outside the complete browse index.", flush=True)
+        yield list(dated_details.values())
     yield unknown
 
 
@@ -403,10 +412,12 @@ def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limi
 def discover_offered(groups, catalog, id_map, previous, limit, year=None):
     current = datetime.now(timezone.utc)
     undated_ids = set()
+    dated_details = set()
 
     def observed_groups():
         for nodes in groups:
             undated_ids.update(node["id"] for node in nodes if not node["content"]["originalReleaseYear"])
+            dated_details.update(node["id"] for node in nodes if node.get("_detailOnly"))
             yield nodes
 
     candidates, paths, hints, coverage = screen_offers(
@@ -420,6 +431,8 @@ def discover_offered(groups, catalog, id_map, previous, limit, year=None):
     result = {"checked": current.date().isoformat(), "scope": year or "all", "years": coverage}
     if year is None:
         result["undatedListingIds"] = sorted(undated_ids)
+        if dated_details:
+            result["detailOnlyDatedIds"] = sorted(dated_details)
     return result
 
 
