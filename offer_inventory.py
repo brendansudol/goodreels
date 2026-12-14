@@ -212,7 +212,8 @@ def reconciled_year_groups(scan, measure):
             yield group
 
 
-def _undated_counts(graphql, base, scopes):
+def _undated_counts(graphql, base, scopes, page_size=1):
+    """Return total and dated counts for each scope, rechecking inconsistent pairs."""
     for start in range(0, len(scopes), 8):
         group = scopes[start:start + 8]
         declarations, fields, variables = [], [], {}
@@ -220,23 +221,30 @@ def _undated_counts(graphql, base, scopes):
             for kind, args in (("all", scope), ("dated", {**scope, "releaseYear": {"min": 1}})):
                 key = kind + str(i)
                 declarations.append(f"${key}:TitleFilter!")
-                fields.append(f"{key}:popularTitles(country:US,sortBy:RELEASE_YEAR,filter:${key},first:1){{totalCount}}")
+                fields.append(f"{key}:popularTitles(country:US,sortBy:RELEASE_YEAR,filter:${key},first:{page_size}){{totalCount}}")
                 variables[key] = {**base, **args}
         query = "query(" + ",".join(declarations) + "){" + " ".join(fields) + "}"
         data = graphql(query, variables)
         for i, scope in enumerate(group):
             total = data[f"all{i}"]["totalCount"]
-            missing = total - data[f"dated{i}"]["totalCount"]
-            if missing < 0:
-                raise IncompleteInventory("JustWatch reported more dated listings than total listings")
-            yield scope, total, missing
+            dated = data[f"dated{i}"]["totalCount"]
+            if dated > total:
+                if page_size == 1:
+                    # Recheck only the conflicting pair with a different page
+                    # boundary before restarting a complete all-years scan.
+                    print(f"JustWatch reported {dated} dated listings of {total} for {scope}. Rechecking.", flush=True)
+                    yield from _undated_counts(graphql, base, [scope], page_size=2)
+                    continue
+                if not scope:
+                    raise IncompleteInventory(f"JustWatch reported {dated} dated listings of {total} overall")
+            yield scope, total, dated
 
 
 def source_totals(graphql, packages):
     """Reconcile all dated and yearless IDs against one ordering and response."""
     base = {"packages": packages, "monetizationTypes": ["FLATRATE", "RENT", "BUY"], "objectTypes": ["MOVIE"]}
-    _, total, undated = next(_undated_counts(graphql, base, [{}]))
-    return total, total - undated
+    _, total, dated = next(_undated_counts(graphql, base, [{}]))
+    return total, dated
 
 
 def undated_listings(graphql, fetch_page, packages=None, window=1800, recover_missing=None, detail_only=None):
@@ -255,14 +263,16 @@ def undated_listings(graphql, fetch_page, packages=None, window=1800, recover_mi
 
     def read_small(scopes):
         large = []
-        for scope, total, missing in _undated_counts(graphql, base, scopes):
-            if not missing:
+        for scope, total, dated in _undated_counts(graphql, base, scopes):
+            if dated == total:
                 continue
-            if total > window:
+            if max(total, dated) > window:
                 large.append(scope)
                 continue
             found = {}
-            for offset in range(total - missing, total, 100):
+            # A contradictory subgroup count has no usable tail. The range
+            # is empty and the full-page fallback below inspects every row.
+            for offset in range(dated, total, 100):
                 after = base64.b64encode(str(offset).encode()).decode() if offset else ""
                 page = graphql(by_year, {"filter": {**base, **scope}, "after": after,
                                          "first": min(100, total - offset), **OFFER_VARIABLES})["popularTitles"]
@@ -270,7 +280,7 @@ def undated_listings(graphql, fetch_page, packages=None, window=1800, recover_mi
                     node = edge["node"]
                     if not node["content"]["originalReleaseYear"]:
                         found[node["id"]] = node
-            if len(found) != missing:
+            if dated > total or len(found) != total - dated:
                 # Recover if the source changes its cursor or the ordering of nulls.
                 group = scope.get("packages", packages)
                 filters = {k: v for k, v in scope.items() if k != "packages"}
@@ -282,7 +292,8 @@ def undated_listings(graphql, fetch_page, packages=None, window=1800, recover_mi
             rows.update(found)
         return large
 
-    _, total, expected = next(_undated_counts(graphql, base, [{}]))
+    _, total, dated = next(_undated_counts(graphql, base, [{}]))
+    expected = total - dated
     if expected and total <= window:
         read_small([{}])
     elif expected:
@@ -314,7 +325,8 @@ def undated_listings(graphql, fetch_page, packages=None, window=1800, recover_mi
                 raise IncompleteInventory(f"A dated detail entered the undated partition: {node['id']}")
             rows[node["id"]] = node
     if len(rows) != expected:
-        _, _, expected = next(_undated_counts(graphql, base, [{}]))
+        _, total, dated = next(_undated_counts(graphql, base, [{}]))
+        expected = total - dated
         if len(rows) != expected:
             if detail_only is not None and len(indexed) == expected and len(rows) > expected:
                 # The browse index was already complete. These additional IDs

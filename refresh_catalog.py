@@ -298,10 +298,10 @@ def stage_offers(spool, discovery_year=None, editions=None):
                     nodes = [node for node in nodes if node["content"]["originalReleaseYear"] == discovery_year]
                 if nodes:
                     spool.write(json.dumps(nodes, separators=(",", ":")) + "\n")
-        except IncompleteInventory:
+        except IncompleteInventory as error:
             if attempt:
                 raise
-            print("JustWatch changed during pagination. Retrying the complete inventory.", flush=True)
+            print(f"{error}. Retrying the complete inventory.", flush=True)
         else:
             spool.seek(0)
             return catalog

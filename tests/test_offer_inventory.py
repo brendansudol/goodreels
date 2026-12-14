@@ -154,6 +154,39 @@ class OfferedInventoryTests(unittest.TestCase):
             return {"all0": {"totalCount": 4}, "dated0": {"totalCount": 2}}
         self.assertEqual(source_totals(graphql, ["itu"]), (4, 2))
 
+    def test_impossible_global_counts_are_rechecked_and_must_reconcile(self):
+        def graphql(query, variables):
+            total = 4 if "first:2" in query else 2
+            return {"all0": {"totalCount": total}, "dated0": {"totalCount": 3}}
+        self.assertEqual(source_totals(graphql, ["itu"]), (4, 3))
+        with self.assertRaisesRegex(IncompleteInventory, "3 dated listings of 2 overall"):
+            source_totals(lambda q, v: graphql("", v), ["itu"])
+
+    def test_conflicting_runtime_counts_use_direct_listing_pages_and_require_the_full_union(self):
+        rechecks = []
+        def graphql(query, variables):
+            result = {}
+            for key, scope in variables.items():
+                if "runtime" not in scope and scope["packages"] == ["nfx", "itu"]:
+                    count = 4 if key.startswith("all") else 3
+                elif scope.get("runtime") == {"min": 2, "max": 3}:
+                    count = 1 if key.startswith("all") else 2
+                    if "first:2" in query:
+                        rechecks.append(key)
+                else:
+                    count = 0
+                result[key] = {"totalCount": count}
+            return result
+        def fetch(scores, packages, genre_filter):
+            self.assertIsNone(scores)
+            self.assertEqual(genre_filter, {"runtime": {"min": 2, "max": 3}})
+            return page([("dated", 2000), ("unknown", None)])
+        rows = undated_listings(graphql, fetch, ["nfx", "itu"], window=3)
+        self.assertEqual(rechecks, ["all0", "dated0"])
+        self.assertEqual([n["id"] for n in rows], ["unknown"])
+        with self.assertRaisesRegex(IncompleteInventory, "Recovered 0 of 1"):
+            undated_listings(graphql, lambda *a, **kw: page([("dated", 2000)]), ["nfx", "itu"], window=3)
+
     def test_undated_hole_recovers_only_with_live_offer_details_and_matching_global_totals(self):
         import refresh_catalog as refresh
         dated = {"id": "dated", "content": {"originalReleaseYear": 2025}}
