@@ -15,28 +15,54 @@ jobs:
   refresh:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Allow a slower JustWatch scan, its reconciliation retry and the scorecard pass.
+    # Allow a slower JustWatch scan, reconciliation and the scorecard pass.
     timeout-minutes: 300
     permissions:
       contents: write
+    env:
+      RT_PATHS: |
+        data/.rt-imdb.json.gz
+        data/.rt-paths.gz
+        data/.rt-scorecards.sqlite3
+        data/.rt-title-search.sqlite3
     steps:
       - uses: actions/checkout@v6
         with:
           ref: main
       - name: Test catalog refresh
         run: python3 -B -m unittest discover -s tests
-      - name: Restore and save source caches
-        uses: actions/cache@v5
+      - name: Restore score and search caches
+        id: sources
+        uses: actions/cache/restore@v5
         with:
-          path: |
-            data/.rt-imdb.json.gz
-            data/.rt-paths.gz
-            data/.rt-scorecards.sqlite3
-            data/.rt-title-search.sqlite3
+          path: ${{ env.RT_PATHS }}
           key: rt-sources-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: rt-sources-v1-
-      - name: Refresh U.S. offers, scores and review counts
+      - name: Restore recent progress for this catalog and refresh code
+        id: progress
+        uses: actions/cache/restore@v5
+        with:
+          path: data/.refresh-offers.sqlite3
+          key: offers-v1-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: offers-v1-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-
+      - name: Verify U.S. availability across all years
+        id: offers
+        run: python3 -u refresh_catalog.py --prepare-offers
+      - name: Save completed availability ranges even after a source failure
+        if: ${{ !cancelled() && (steps.offers.outcome == 'success' || steps.offers.outcome == 'failure') }}
+        uses: actions/cache/save@v5
+        with:
+          path: data/.refresh-offers.sqlite3
+          key: ${{ steps.progress.outputs.cache-primary-key }}
+      - name: Refresh scores and review counts
+        id: scores
         run: python3 -u refresh_catalog.py --scorecard-limit 1500
+      - name: Save completed score and search checks
+        if: ${{ !cancelled() && (steps.scores.outcome == 'success' || steps.scores.outcome == 'failure') }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.RT_PATHS }}
+          key: ${{ steps.sources.outputs.cache-primary-key }}
       - name: Commit the refreshed snapshot
         run: |
           git add -- data/catalog.js

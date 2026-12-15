@@ -17,6 +17,7 @@ from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, a
                            apply_scorecard, confirmed, film_paths, missing_qualifying_count, offer_product,
                            rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection)
 from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
+                             offer_checkpoint, load_stage, save_stage, stored_year_groups,
                              undated_listings, source_totals, IncompleteInventory)
 from rt_search import MovieSearch
 from discovery import screen_offers
@@ -229,11 +230,28 @@ def movie(node, audience=None, *, allow_unrated=False):
     return item
 
 
-def discovery_groups(year=None):
+def verified_groups(checkpoint):
+    """Replay only an inventory that passed both the dated and global checks."""
+    completed = load_stage(checkpoint, "verified")
+    if not completed:
+        raise IncompleteInventory("No verified offer inventory")
+    count = 0
+    for nodes in stored_year_groups(checkpoint):
+        count += len(nodes)
+        yield nodes
+    if count != completed["dated"]:
+        raise IncompleteInventory("Saved listings do not match the verified dated total")
+    yield from completed["tail"]
+
+
+def discovery_groups(year=None, checkpoint=None):
     """Verify the complete union, including offered listings with unknown or future release years."""
     if year is not None:
         for _, _, nodes in inventory_batches(fetch_page, year, year, PACKAGES):
             yield nodes
+        return
+    if checkpoint is not None and load_stage(checkpoint, "verified"):
+        yield from verified_groups(checkpoint)
         return
     def current_detail(node_id):
         return next((node for node in detail_batch([node_id]) if node["id"] == node_id), None)
@@ -247,7 +265,7 @@ def discovery_groups(year=None):
                                  confirm_moved=current_detail, check_parents=False)
 
     seen = set()
-    for nodes in reconciled_year_groups(scan, lambda scopes: year_range_counts(graphql, PACKAGES, scopes)):
+    for nodes in reconciled_year_groups(scan, lambda scopes: year_range_counts(graphql, PACKAGES, scopes), checkpoint):
         seen.update(node["id"] for node in nodes)
         yield nodes
     totals_at_date_check = source_totals(graphql, PACKAGES)
@@ -278,23 +296,24 @@ def discovery_groups(year=None):
                                   f"{totals_at_date_check} and {final_totals}")
     if detail_only:
         print(f"Rechecked {len(detail_only)} additional current undated offers outside the complete browse index.", flush=True)
+    tail = []
     if dated_details:
         print(f"Rechecked {len(dated_details)} additional current dated offers outside the complete browse index.", flush=True)
-        yield list(dated_details.values())
-    yield unknown
+        tail.append(list(dated_details.values()))
+    tail.append(unknown)
+    if checkpoint is not None:
+        save_stage(checkpoint, "verified", {"dated": len(seen), "tail": tail})
+    yield from tail
 
 
-def stage_offers(spool, discovery_year=None, editions=None):
-    """Seed the shelf and retain the same verified offers for title discovery."""
+def stage_offers(checkpoint, editions):
+    """Seed the shelf only from a complete pass. The checkpoint retains the raw offers."""
+    tracked = {i for i, r in reviewed_films().items() if r.get("editionOf")}
     for attempt in range(2):
-        spool.seek(0)
-        spool.truncate()
         catalog = {}
-        tracked = {i for i, r in reviewed_films().items() if r.get("editionOf")} if editions is not None else set()
-        if editions is not None:
-            editions.clear()
+        editions.clear()
         try:
-            for nodes in discovery_groups():
+            for nodes in discovery_groups(checkpoint=checkpoint):
                 for node in nodes:
                     if node["id"] in tracked:
                         listing = movie(node, allow_unrated=True)
@@ -303,16 +322,11 @@ def stage_offers(spool, discovery_year=None, editions=None):
                     item = movie(node)
                     if item:
                         catalog[item["id"]] = item
-                if discovery_year is not None:
-                    nodes = [node for node in nodes if node["content"]["originalReleaseYear"] == discovery_year]
-                if nodes:
-                    spool.write(json.dumps(nodes, separators=(",", ":")) + "\n")
         except IncompleteInventory as error:
             if attempt:
                 raise
-            print(f"{error}. Retrying the complete inventory.", flush=True)
+            print(f"{error}. Rechecking the inventory.", flush=True)
         else:
-            spool.seek(0)
             return catalog
 
 
@@ -416,13 +430,19 @@ def discover_offered(groups, catalog, id_map, previous, limit, year=None):
 
     def observed_groups():
         for nodes in groups:
+            if year is not None:
+                nodes = [node for node in nodes if node["content"]["originalReleaseYear"] == year]
+                if not nodes:
+                    continue
             undated_ids.update(node["id"] for node in nodes if not node["content"]["originalReleaseYear"])
             dated_details.update(node["id"] for node in nodes if node.get("_detailOnly"))
             yield nodes
 
+    search = MovieSearch()
     candidates, paths, hints, coverage = screen_offers(
-        observed_groups(), MovieSearch(), catalog, previous, id_map, movie, reviewed_matches,
+        observed_groups(), search, catalog, previous, id_map, movie, reviewed_matches,
         year or 1870, year or current.year + 1, ROOT / "data" / ".rt-title-search.sqlite3")
+    print(f"Rotten Tomatoes title searches: {search.cached_titles:,} cached, {search.queried_titles:,} requested.", flush=True)
     verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit)
     for i, path in paths.items():
         row = candidates[i]
@@ -496,7 +516,7 @@ def apply_browse(item, record):
         item["criticFromBrowse"] = True
 
 
-def add_audience(catalog, ratings, previous=None):
+def add_audience(catalog, ratings, previous=None, groups=()):
     if previous is None:
         previous = previous_movies()
     remaining = {imdb: r for imdb, r in ratings.items() if has_qualifying_score(r)}
@@ -505,12 +525,24 @@ def add_audience(catalog, ratings, previous=None):
         if imdb in ratings:
             apply_browse(item, ratings[imdb])
             remaining.pop(imdb, None)
-    # Recheck all offers on refresh, including movies previously found by audience rating.
-    # Some verified scorecards never appear in RT's capped discovery feeds.
-    # Recheck the same listing's US offers before carrying those films forward.
+    # Keep only this scan's relevant nodes. Existing matches stay bound to
+    # their listing ID. A new match needs an unambiguous IMDb ID.
     saved = {m["id"]: m for m in previous if m["id"] not in catalog and m.get("rtPath")
              and has_qualifying_score(m.get("rtScorecard", {}))}
     known_ids = {m["imdbId"]: m["id"] for m in previous if m.get("imdbId") in remaining}
+    wanted = set(known_ids.values()) | set(saved)
+    scanned, by_imdb = {}, {}
+    for nodes in groups:
+        for node in nodes:
+            key = node["id"]
+            imdb = (node["content"]["externalIds"] or {}).get("imdbId")
+            if key in wanted or imdb in remaining:
+                scanned[key] = node
+            if imdb in remaining:
+                by_imdb[imdb] = key if imdb not in by_imdb else None
+    for imdb, key in by_imdb.items():
+        if key and imdb not in known_ids and movie(scanned[key], allow_unrated=True):
+            known_ids[imdb] = key
     titles = sorted({r["title"] for imdb, r in remaining.items() if imdb not in known_ids})
     print(f"Checking U.S. availability for {len(remaining):,} more RT-rated movies.", flush=True)
     # All batches use the same JustWatch quota. Finish each one before starting
@@ -519,23 +551,34 @@ def add_audience(catalog, ratings, previous=None):
         for node_id, imdb in search_batch(group):
             if imdb in remaining:
                 known_ids.setdefault(imdb, node_id)
-    listings = sorted(set(known_ids.values()) | set(saved))
-    print(f"Checking current streaming offers for {len(listings):,} matched movies.", flush=True)
-    for group in batches(listings, 20):
+    listings = set(known_ids.values()) | set(saved)
+
+    def include(node):
+        imdb = (node["content"]["externalIds"] or {}).get("imdbId")
+        record = remaining.get(imdb)
+        old = saved.get(node["id"], {})
+        if (not record and old and imdb == old.get("imdbId")
+                and node["content"]["fullPath"] == old.get("path")):
+            record = {**old["rtScorecard"], "rtPath": old["rtPath"]}
+        if record:
+            item = movie(node, record)
+            if item:
+                catalog[item["id"]] = item
+                return True
+        return False
+
+    missing = []
+    for key in sorted(listings):
+        if key not in scanned or not include(scanned[key]):
+            missing.append(key)
+    print(f"Reused {len(listings) - len(missing):,} current listings. Requesting details for {len(missing):,}.", flush=True)
+    for group in batches(missing, 20):
         for node in detail_batch(group):
-            imdb = (node["content"]["externalIds"] or {}).get("imdbId")
-            record = remaining.get(imdb)
-            old = saved.get(node["id"], {})
-            if (not record and old and imdb == old.get("imdbId")
-                    and node["content"]["fullPath"] == old.get("path")):
-                record = {**old["rtScorecard"], "rtPath": old["rtPath"]}
-            if record:
-                item = movie(node, record)
-                if item:
-                    catalog[item["id"]] = item
+            if node["id"] in group:
+                include(node)
 
 
-def save(catalog, snapshot=None, coverage=None):
+def save(catalog, snapshot=None, coverage=None, offers_updated=None):
     if not catalog:
         raise ValueError("The source returned no eligible movies.")
     if not snapshot and not any((m.get("audience") or 0) >= MIN_SCORE for m in catalog.values()):
@@ -544,7 +587,7 @@ def save(catalog, snapshot=None, coverage=None):
     data = {**(snapshot or {}), "updated": now, "region": "US",
             "source": "JustWatch", "audienceSource": "Rotten Tomatoes", "services": list(SERVICES),
             "stores": list(STORES.values()), "movies": sorted(catalog.values(), key=lambda m: -m["popularity"])}
-    data["offersUpdated"] = (snapshot.get("offersUpdated") or snapshot["updated"]) if snapshot else now
+    data["offersUpdated"] = (snapshot.get("offersUpdated") or snapshot["updated"]) if snapshot else (offers_updated or now)
     if coverage is not None:
         data["coverage"] = coverage
     # A complete snapshot replaces the previous one in one atomic step.
@@ -590,13 +633,29 @@ def report_shelf_changes(previous, catalog, out):
         print(file=out)
 
 
-def refresh(scores_only, scorecard_limit, discovery_year=None):
+def prepare_offers(checkpoint, id_map, previous):
+    matched = load_stage(checkpoint, "matched")
+    if matched:
+        print(f"Resuming verified U.S. offers from {matched['checked']}.", flush=True)
+        return matched
+    editions = {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        audience = pool.submit(rated_movies, id_map)
+        catalog = stage_offers(checkpoint, editions)
+        add_audience(catalog, audience.result(), previous, verified_groups(checkpoint))
+    matched = {"catalog": catalog, "editions": editions, "checked": datetime.now(timezone.utc).isoformat()}
+    save_stage(checkpoint, "matched", matched)
+    return matched
+
+
+def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=False):
     catalog = {}
     snapshot = previous_snapshot()
     previous = snapshot.get("movies", [])
     id_map = identities()
     discovery_limit = 0 if scores_only else scorecard_limit // 2
     coverage = snapshot.get("coverage")
+    offers_updated = None
     if scores_only:
         if not previous:
             raise ValueError("A catalog is required for a scores-only refresh.")
@@ -604,12 +663,12 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
         archives = {}, {}
         notice = add_review_counts(catalog, id_map, previous, scorecard_limit)
     else:
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as spool:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                audience = pool.submit(rated_movies, id_map)
-                editions = {}
-                catalog = stage_offers(spool, discovery_year, editions)
-                add_audience(catalog, audience.result(), previous)
+        scope = [snapshot.get("updated"), PACKAGES, OFFER_VARIABLES, QUERY]
+        with offer_checkpoint(ROOT / "data" / ".refresh-offers.sqlite3", scope) as checkpoint:
+            matched = prepare_offers(checkpoint, id_map, previous)
+            if prepare_only:
+                return
+            catalog, editions, offers_updated = matched["catalog"], matched["editions"], matched["checked"]
             archives = load_archives()
             apply_archives(catalog, previous, *archives)
             try:
@@ -617,16 +676,15 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
                                            raise_on_pause=True)
             except ScorecardsPaused as error:
                 raise ValueError(f"{error} The previous snapshot stays live.") from error
-            result = discover_offered(map(json.loads, spool), catalog, id_map, previous,
+            result = discover_offered(verified_groups(checkpoint), catalog, id_map, previous,
                                       discovery_limit, discovery_year)
-            spool.seek(0)
-            verify_retention(map(json.loads, spool), catalog, previous, id_map)
+            verify_retention(verified_groups(checkpoint), catalog, previous, id_map)
             combine_reviewed_editions(catalog, previous, editions)
             if discovery_year is None or not coverage:
                 coverage = result
     apply_archives(catalog, previous, *archives)
     if not scores_only or list(catalog.values()) != previous:
-        save(catalog, snapshot if scores_only else None, coverage)
+        save(catalog, snapshot if scores_only else None, coverage, offers_updated)
     print(notice, flush=True)
     both = [m for m in catalog.values() if min(m.get("score") or 0, m.get("audience") or 0) >= MIN_SCORE]
     gaps = sum(missing_qualifying_count(m) for m in both)
@@ -643,30 +701,33 @@ def refresh(scores_only, scorecard_limit, discovery_year=None):
             report_shelf_changes(previous, catalog, out)
 
 
-def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None):
+def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None, prepare_only=False):
     # The launcher and command line can refresh the same snapshot.
     with (ROOT / "data" / ".refresh.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("A Goodreels refresh is already running.")
-        refresh(scores_only, scorecard_limit, discovery_year)
+        refresh(scores_only, scorecard_limit, discovery_year, prepare_only)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scores-only", action="store_true", help="Keep the catalog and US offers, and refresh RT scorecards.")
+    parser.add_argument("--prepare-offers", action="store_true", help="Checkpoint verified availability without publishing.")
     parser.add_argument("--scorecard-limit", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help="Maximum film-page requests this pass (default %(default)s).")
     parser.add_argument("--discovery-year", type=int, metavar="YYYY",
                         help="Check this original release year for additional offered movies regardless of JustWatch score.")
     args = parser.parse_args()
+    if args.prepare_offers and (args.scores_only or args.discovery_year is not None):
+        parser.error("--prepare-offers requires a full availability scan")
     if args.discovery_year is not None and (args.scores_only or not 1870 <= args.discovery_year <= datetime.now(timezone.utc).year):
         parser.error("--discovery-year requires a full refresh and a release year from 1870 through the current year")
     if args.scorecard_limit < 0:
         parser.error("--scorecard-limit must be zero or greater")
     try:
-        main(args.scores_only, args.scorecard_limit, args.discovery_year)
+        main(args.scores_only, args.scorecard_limit, args.discovery_year, args.prepare_offers)
     except HTTPError as error:
         sys.exit(f"Refresh failed for {error.url}: {error}. Your previous catalog is still available.")
     except (ValueError, OSError, KeyError, TypeError) as error:

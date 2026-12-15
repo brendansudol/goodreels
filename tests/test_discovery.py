@@ -16,6 +16,42 @@ def hit(i, year, title, **other):
 
 
 class Discovery(unittest.TestCase):
+    def test_cached_title_hits_do_not_replace_newer_annual_scores(self):
+        index = ScoreIndex()
+        fresh = hit("film", 1950, "Film", checked="2026-12-14")
+        index.update([fresh])
+        index.update([{**fresh, "checked": "2026-12-07", "score": 70}])
+        self.assertEqual(index.rows["/m/film"], fresh)
+
+    def test_drop_below_cutoff_needs_fresh_evidence_and_primary_verification(self):
+        movie = listing("a", 1950, "Old")
+        card = dict(hit("a", 1950, "Old"), checked="2026-12-07")
+        saved = {**movie, "rtScorecard": card, "rtPath": "/m/a", "score": 95}
+        for checked, expected in [("2026-11-30", {}), ("2026-12-14", {"a": "/m/a"})]:
+            search = Mock()
+            changed = {**card, "checked": checked, "score": 79, "audience": 76}
+            search.annual.return_value = [{"movies": [changed]}]
+            _, paths, _, _ = screen_offers([[{"content": {}, "movie": movie}]], search, {"a": saved},
+                                            [saved], {}, lambda n, **kw: n["movie"], lambda ms: {},
+                                            1950, 1950, ":memory:", blind_per_year=0)
+            self.assertEqual(paths, expected)
+            self.assertEqual(saved["score"], 95)
+
+    def test_widened_title_search_keeps_the_original_priority(self):
+        search = Mock()
+        search.annual.return_value = []
+        search.titles.return_value = []
+        movies = [listing("a", 1950, "Old"), dict(listing("b", 1960, "Close"), score=79),
+                  listing("c", 2099, "Recent")]
+        screen_offers([[{"content": {}, "movie": m} for m in movies]], search, {}, [], {},
+                      lambda n, **kw: n["movie"], lambda ms: {}, 1950, 2099, ":memory:", blind_per_year=0)
+        self.assertEqual(search.titles.call_count, 2)
+        wide = search.titles.call_args
+        self.assertIn(("Old", 0), wide.args[0])
+        self.assertNotIn(("Old", 0), wide.kwargs["weekly_keys"])
+        self.assertIn(("Close", 0), wide.kwargs["weekly_keys"])
+        self.assertIn(("Recent", 0), wide.kwargs["weekly_keys"])
+
     def test_verified_nominations_cover_early_modern_and_missing_id(self):
         early = listing("early", 1930, "Sample")
         modern = listing("later", 2022, "Another", "tt123")

@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -28,7 +28,36 @@ def primary(**changes):
                      audienceCountLabel="100+ Verified Ratings", audienceCountMin=100),
                 **changes)
 
+def listing(i, imdb, director="Jane Doe", score=None, offered=True):
+    return {"id": i, "content": {"title": "Example", "originalTitle": "Example",
+            "fullPath": "/us/movie/example", "originalReleaseYear": 2024, "runtime": 92,
+            "ageCertification": None, "shortDescription": "", "genres": [], "posterUrl": None,
+            "backdrops": [], "credits": [{"name": director}], "externalIds": {"imdbId": imdb},
+            "scoring": {"tomatoMeter": score, "tmdbPopularity": 1}}, "paid": [],
+            "offers": [{"package": {"shortName": "nfx"}, "standardWebURL": "https://www.netflix.com/title/123"}] if offered else []}
+
 class Scores(unittest.TestCase):
+    def test_old_stable_scorecards_wait_four_weeks_while_near_cutoffs_and_recent_stay_weekly(self):
+        today = datetime.now(timezone.utc).date()
+        for year, score, age, expected in [(1950, 96, 7, 0), (1950, 96, 28, 1),
+                                            (1950, 79, 7, 1), (1950, 92, 7, 1),
+                                            (today.year, 96, 7, 1), (today.year, 96, 6, 0)]:
+            with self.subTest(year=year, score=score, age=age), tempfile.TemporaryDirectory() as directory:
+                card = primary(year=year, score=score, checked=(today - timedelta(days=age)).isoformat())
+                previous = film(year=year, score=score, rtScorecard=card)
+                item = film(year=year, score=score)
+                with patch.object(rt, "fetch_scorecard", return_value=card) as fetch, patch.object(rt.time, "sleep"):
+                    rt.add_review_counts({"tm1":item}, {"/m/example":"tt1"}, [previous], 1,
+                                         cache_path=Path(directory)/"cache", path_index={})
+                    self.assertEqual(fetch.call_count, expected)
+                    self.assertEqual(item["score"], score)
+
+    def test_revisits_prioritize_cutoffs_without_starving_older_films(self):
+        jobs = {}
+        for path, score, checked in [("old", 95, "2026-10-01"), ("near", 81, "2026-11-01"), ("also", 90, "2026-11-02")]:
+            jobs[path] = [film(year=1960, score=score, rtPath=path, rtScorecard=primary(checked=checked))]
+        self.assertEqual(list(rt.scheduled_pages(jobs, {})), ["near", "old", "also"])
+
     def test_unreadable_json_retries_the_same_request_and_fails_closed(self):
         def response(body):
             stream = io.BytesIO(body)
@@ -303,14 +332,6 @@ class Scores(unittest.TestCase):
             self.assertEqual(movie["rtScorecard"]["audienceCountMin"], 100)
 
     def test_score_independent_discovery_checks_edition_and_offers(self):
-        def listing(i, imdb, director, score=None, offered=True):
-            return {"id": i, "content": {"title": "Example", "originalTitle": "Example",
-                    "fullPath": "/us/movie/example", "originalReleaseYear": 2024, "runtime": 92,
-                    "ageCertification": None, "shortDescription": "", "genres": [], "posterUrl": None,
-                    "backdrops": [], "credits": [{"name": director}], "externalIds": {"imdbId": imdb},
-                    "scoring": {"tomatoMeter": score, "tmdbPopularity": 1}}, "paid": [],
-                    "offers": [{"package": {"shortName": "nfx"}, "standardWebURL": "https://www.netflix.com/title/123"}] if offered else []}
-
         nodes = [listing("verified", None, "Jane Doe"), listing("low-jw", "tt1", "Jane Doe", 65),
                  listing("wrong-director", None, "Jane Smith"), listing("wrong-id", "tt2", "Jane Doe"),
                  listing("unavailable", "tt1", "Jane Doe", offered=False)]
@@ -359,7 +380,6 @@ class Scores(unittest.TestCase):
             self.assertEqual([n["id"] for batch in refresh.discovery_groups(2022) for n in batch], ["a", "b", "c"])
 
     def test_full_refresh_retries_inventory_before_using_its_rows(self):
-        from io import StringIO
         def node(i, year):
             return {"id": i, "content": {"originalReleaseYear": year}}
         partial, known, unknown = node("partial", 1999), node("known", 1999), node("unrated", 1930)
@@ -368,10 +388,13 @@ class Scores(unittest.TestCase):
             raise refresh.IncompleteInventory("short result")
         with patch.object(refresh, "discovery_groups", side_effect=[interrupted(), [[known, unknown]]]), \
              patch.object(refresh, "movie", side_effect=lambda n: None if n is unknown else n):
-            spool = StringIO()
-            candidates = refresh.stage_offers(spool, discovery_year=1930)
+            candidates = refresh.stage_offers(None, {})
         self.assertEqual(set(candidates), {"known"})
-        self.assertEqual([json.loads(line) for line in spool], [[unknown]])
+        def check_year(groups, *args):
+            self.assertEqual(list(groups), [[unknown]])
+            return {}, {}, {}, {}
+        with patch.object(refresh, "screen_offers", side_effect=check_year), patch.object(refresh, "verify_discoveries"):
+            refresh.discover_offered([[known, unknown]], candidates, {}, [], 0, year=1930)
 
     def test_still_offered_verified_movie_cannot_disappear_silently(self):
         old = film(score=80, audience=None, rtScorecard=primary(score=80, audience=None, checked="2026-11-20"))
@@ -421,6 +444,67 @@ class Scores(unittest.TestCase):
             expired = {}
             refresh.add_audience(expired, {}, [old])
             self.assertEqual(expired, {})
+
+    def test_census_reuses_exact_and_unique_matches_but_resolves_ambiguous_and_missing_ids(self):
+        saved = listing("saved", "tt1")
+        prior = film("saved", path=saved["content"]["fullPath"], rtScorecard=primary())
+        ratings = {f"tt{i}": {"title": f"Title {i}", "audience": 91, "rtPath": f"/m/{i}"} for i in (2, 3, 4)}
+        groups = [[saved, listing("unique", "tt2")], [listing("other-cut", "tt3"), listing("chosen", "tt3")]]
+        with patch.object(refresh, "search_batch", return_value=[("chosen", "tt3"), ("absent", "tt4")]) as search, \
+             patch.object(refresh, "detail_batch", return_value=[listing("absent", "tt4")]) as detail:
+            result = {}
+            refresh.add_audience(result, ratings, [prior], groups)
+            search.assert_called_once_with(["Title 3", "Title 4"])
+            detail.assert_called_once_with(["absent"])
+            self.assertEqual(set(result), {"saved", "unique", "chosen", "absent"})
+            self.assertEqual(result["saved"]["services"], {"Netflix": "https://www.netflix.com/title/123"})
+            self.assertEqual(result["saved"]["stores"], {})
+        saved["content"]["fullPath"] = "/us/movie/different-film"
+        with patch.object(refresh, "detail_batch", return_value=[saved]):
+            result = {}
+            refresh.add_audience(result, {}, [prior], [[saved]])
+            self.assertFalse(result)
+
+    def test_score_failure_resumes_verified_offers_and_never_publishes_partial_data(self):
+        row = listing("tm1", "tt1")
+        ratings = {"tt1": {"title": "Example", "audience": 91, "rtPath": "/m/example"}}
+        def screen(groups, *args):
+            self.assertEqual([n for group in groups for n in group], [row])
+            return {}, {}, {}, {2024: {"offered": 1}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(refresh, "ROOT", Path(directory)), \
+             patch.object(refresh, "identities", return_value={}), patch.object(refresh, "rated_movies", return_value=ratings) as rated, \
+             patch.object(refresh, "inventory_batches", return_value=[(1, 9999, [row])]) as scan, \
+             patch.object(refresh, "year_range_counts", return_value={(1, 9999): 1}), \
+             patch.object(refresh, "graphql", return_value={"all0": {"totalCount": 1}, "dated0": {"totalCount": 1}}), \
+             patch.object(refresh, "search_batch", side_effect=AssertionError("unexpected search")), \
+             patch.object(refresh, "detail_batch", side_effect=AssertionError("unexpected detail")), \
+             patch.object(refresh, "load_archives", return_value=({}, {})), \
+             patch.object(refresh, "add_review_counts", side_effect=[TimeoutError(), "checked", "checked"]), \
+             patch.object(refresh, "screen_offers", side_effect=screen), patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}):
+            (refresh.ROOT / "data").mkdir()
+            target = refresh.ROOT / "data" / "catalog.js"
+            target.write_text('window.GOODREEL_CATALOG={"updated":"before","movies":[]};')
+            refresh.main(prepare_only=True)
+            self.assertEqual(refresh.previous_snapshot()["updated"], "before")
+            with self.assertRaises(TimeoutError):
+                refresh.main()
+            self.assertEqual(refresh.previous_snapshot()["updated"], "before")
+            refresh.main()
+            scan.assert_called_once()
+            rated.assert_called_once()
+            saved = refresh.previous_snapshot()
+            self.assertEqual(saved["movies"][0]["audience"], 91)
+            self.assertLessEqual(saved["offersUpdated"], saved["updated"])
+            refresh.main(prepare_only=True)
+            self.assertEqual(scan.call_count, 2)
+
+    def test_replay_rejects_unverified_or_missing_ranges(self):
+        with refresh.offer_checkpoint("", "input") as db:
+            with self.assertRaisesRegex(refresh.IncompleteInventory, "No verified"):
+                list(refresh.verified_groups(db))
+            refresh.save_stage(db, "verified", {"dated": 1, "tail": [[]]})
+            with self.assertRaisesRegex(refresh.IncompleteInventory, "verified dated total"):
+                list(refresh.verified_groups(db))
 
 if __name__ == "__main__":
     unittest.main()

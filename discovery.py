@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from audience_catalog import MIN_SCORE, has_qualifying_score
-from review_counts import confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys, normalized, rejected_paths
+from review_counts import (confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys,
+                           normalized, rejected_paths, weekly_score_check)
 
 
 class ScoreIndex:
@@ -18,6 +19,8 @@ class ScoreIndex:
         for row in hits:
             path = row['rtPath']
             old = self.rows.get(path)
+            if old and old.get('checked', '') > row.get('checked', ''):
+                continue
             if old and old['title'] != row['title']:
                 self.names[normalized(old['title'])].discard(path)
             self.rows[path] = row
@@ -56,7 +59,8 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
         lookup.update(result['movies'])
     saved = {m['id']: m for m in previous}
     candidates, paths, hints, coverage = {}, {}, {}, defaultdict(Counter)
-    week = datetime.now(timezone.utc).date().toordinal() // 7
+    today = datetime.now(timezone.utc).date()
+    week = today.toordinal() // 7
     controls = defaultdict(list)
 
     def match(m, corrections, mapped):
@@ -71,7 +75,7 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 group.append((movie, node['content'].get('originalTitle')))
         fixes = reviewed_matches([m for m, _ in group])
         mapped = film_paths((m for m, _ in group), identities)
-        queries = set()
+        queries, weekly = set(), set()
         pending_titles = []
         for m, original in group:
             card = catalog.get(m['id'], {}).get('rtScorecard')
@@ -82,11 +86,14 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
             names.extend(alias for alias in name_keys(m) if alias not in unique)
             keys = {(title, m['year'] or 0) for title in names if title}
             queries.update(keys)
+            if weekly_score_check(catalog.get(m['id'], m), today.year):
+                weekly.update(keys)
+                weekly.add((m['title'], 0))
             if m['year']:
                 pending_titles.append((m['title'], keys))
         found = set()
         if queries:
-            for key, hits in search.titles(sorted(queries), cache_path=cache_path):
+            for key, hits in search.titles(sorted(queries), cache_path=cache_path, weekly_keys=weekly):
                 lookup.update(hits)
                 if hits:
                     found.add(key)
@@ -94,7 +101,7 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
         # narrow search window. Widen an empty search, then verify its edition.
         wider = {(title, 0) for title, keys in pending_titles if found.isdisjoint(keys)}
         if wider:
-            for _, hits in search.titles(sorted(wider), cache_path=cache_path):
+            for _, hits in search.titles(sorted(wider), cache_path=cache_path, weekly_keys=weekly):
                 lookup.update(hits)
         for m, _ in group:
             year = m['year'] or 0
@@ -106,7 +113,8 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
             card = item.get('rtScorecard')
             if card:
                 tally['previouslyVerified'] += 1
-                if not hit or all(card.get(f) == hit.get(f) for f in ('score', 'audience')):
+                if (not hit or hit.get('checked', '') < card.get('checked', '')
+                        or all(card.get(f) == hit.get(f) for f in ('score', 'audience'))):
                     continue
             if hit:
                 tally['matchedSearch'] += 1
@@ -128,7 +136,9 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 candidates[movie_id] = dict(item)
                 paths[movie_id] = path
                 hints.setdefault(path, 1)
-            if hit and has_qualifying_score(hit):
+            # A recent signal that a verified movie fell below both cutoffs
+            # also deserves a primary page check before changing the shelf.
+            if hit and (has_qualifying_score(hit) or (card and item.get('rtPath') == hit['rtPath'])):
                 candidates[movie_id] = dict(item)
                 path = hit['rtPath']
                 paths[movie_id] = path

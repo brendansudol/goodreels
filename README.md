@@ -28,7 +28,11 @@ The public shelf refreshes every Monday at 08:17 UTC. The workflow checks U.S. o
 
 If JustWatch rate-limits a request (HTTP 429), the refresh retries the same request up to five times with increasing waits. It honors longer waits requested by JustWatch and slows subsequent requests for the rest of the run. If the retries run out, the previous catalog stays live.
 
+The refresh reuses current listings by JustWatch ID or a unique IMDb match. It requests extra details for missing or unresolved listings. Each completed release-year range is saved separately. A retry checks the counts for saved ranges and rereads any that changed. Once the full inventory passes verification, a score-stage retry can reuse it for up to six hours from the start of the scan, within the same UTC week and starting catalog. Each Monday starts a fresh availability check.
+
 Rotten Tomatoes’ public movie search supplies candidate film pages. The refresh searches by release year, then by title and available aliases for unmatched listings. It checks the individual film page before adding a search discovery and preserves the distinction between editions. When the original year or runtime conflicts across sources, a reviewed correction can bind a specific listing and retailer product to a specific scorecard. A missing public meter or count stays unknown. A previously verified movie gets a fresh U.S. availability check even if it drops out of the discovery feeds. A publication check catches verified, still-offered movies that would otherwise lose their scorecards.
+
+New title searches run immediately. The weekly search checks recent releases (this year and the prior two), future and undated films, and scores within two points of 80% or 90%. Other title searches rotate over four weeks, including searches with no results. Stable older scorecards become eligible for rechecking after four weeks. Priority checks alternate with older cards so both groups get time within the weekly request budget.
 
 The weekly workflow budgets up to 1,500 individual scorecard requests. Half go to catalog upkeep, including missing counts, and half to discovery across release years. Discovery checks new candidates and rotates through other offered films. The workflow reports how many offers it screened, how many possible two-meter matches still need verification, and how many default-filter titles entered or left each shelf. It records whether departures came from offer, score, or review-count changes. A separate weekly check compares Apple Store products for dual-90% default-count films and a rotating sample from other release years. Each workflow run includes the flagged retailer links for review. Each detailed scorecard has its own check date. To run an additional discovery pass for one release year, use `python3 refresh_catalog.py --discovery-year 2022`. [All-years coverage audit](docs/all-years-coverage.html) · [Initial 2022 comparison](docs/2022-coverage.html)
 
@@ -43,6 +47,8 @@ python3 refresh_catalog.py --scores-only
 # Rebuild the catalog with updated U.S. viewing offers and scores.
 python3 refresh_catalog.py
 ```
+
+To run the two workflow stages separately, start with `python3 refresh_catalog.py --prepare-offers`. This saves progress in `data/.refresh-offers.sqlite3` and leaves the public snapshot alone. Then run `python3 refresh_catalog.py` to finish. After a failure, repeating the command resumes eligible work. If the cache is missing, the refresh rebuilds the inventory.
 
 Refreshes require an internet connection. Verified scorecards are cached between runs. Reload the site after a refresh finishes. The November 2026 audit records score and review-count coverage before and after the backfill. [Film-by-film coverage audit](docs/goodreels-coverage-audit.xlsx)
 

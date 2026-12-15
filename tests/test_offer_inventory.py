@@ -1,10 +1,13 @@
 import sys
+import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from offer_inventory import IncompleteInventory, inventory_batches, undated_listings, source_totals, reconciled_year_groups, year_range_counts
+from offer_inventory import (IncompleteInventory, inventory_batches, undated_listings, source_totals,
+                             reconciled_year_groups, year_range_counts, offer_checkpoint, load_stage, save_stage)
 
 
 def page(years, expected=None, cursor=None):
@@ -15,6 +18,48 @@ def page(years, expected=None, cursor=None):
 
 
 class OfferedInventoryTests(unittest.TestCase):
+    def test_interrupted_scan_resumes_at_next_year_and_repairs_changed_earlier_ranges(self):
+        def interrupted(lo, hi, attempt):
+            yield 1, 1950, [{"id": "old", "content": {"originalReleaseYear": 1923}}]
+            yield 1951, 2000, [{"id": "kept", "content": {"originalReleaseYear": 1985}}]
+            raise TimeoutError()
+
+        calls = []
+        def resume(lo, hi, attempt):
+            calls.append((lo, hi, attempt))
+            if lo == 2001:
+                yield lo, hi, [{"id": "new", "content": {"originalReleaseYear": 2026}}]
+            else:
+                yield lo, hi, []
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint"
+            with offer_checkpoint(path, "same") as db, self.assertRaises(TimeoutError):
+                list(reconciled_year_groups(interrupted, None, db))
+            with offer_checkpoint(path, "same") as db:
+                counts = {(1, 1950): 0, (1951, 2000): 1, (2001, 9999): 1}
+                result = list(reconciled_year_groups(resume, lambda scopes: counts, db))
+                self.assertEqual([n["id"] for group in result for n in group], ["kept", "new"])
+                self.assertEqual(calls, [(2001, 9999, 0), (1, 1950, 1)])
+
+    def test_checkpoint_expires_after_six_hours_or_on_new_week_or_changed_input(self):
+        monday = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        for start, end, scope in [(monday, monday + timedelta(hours=6), "same"),
+                                  (monday - timedelta(minutes=1), monday, "same"),
+                                  (monday, monday, "different")]:
+            with self.subTest(start=start, end=end, scope=scope), tempfile.TemporaryDirectory() as directory, \
+                 patch("offer_inventory.datetime", wraps=datetime) as clock:
+                path = Path(directory) / "db"
+                clock.now.return_value = start
+                with offer_checkpoint(path, "same") as db:
+                    save_stage(db, "verified", {"dated": 1})
+                    with db:
+                        db.execute("INSERT INTO ranges VALUES (1,9999,1,NULL)")
+                clock.now.return_value = end
+                with offer_checkpoint(path, scope) as db:
+                    self.assertIsNone(load_stage(db, "verified"))
+                    self.assertEqual(db.execute("SELECT count(*) FROM ranges").fetchone()[0], 0)
+
     def test_small_neighboring_years_share_a_page_and_keep_unscored_rows(self):
         def fetch(scores, packages, genre_filter):
             self.assertIsNone(scores)

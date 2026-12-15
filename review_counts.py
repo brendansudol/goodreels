@@ -10,7 +10,7 @@ from contextlib import closing
 from decimal import Decimal
 from functools import lru_cache
 from http.client import HTTPException
-from itertools import islice
+from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
@@ -408,6 +408,14 @@ def missing_qualifying_count(movie):
                for meter, count in (("score", "criticReviews"), ("audience", "audienceCountMin")))
 
 
+def weekly_score_check(movie, year):
+    """Give recent releases, unknown years and scores near either shelf cutoff priority."""
+    released = movie.get("year")
+    return (not released or released >= year - 2 or
+            any(abs((movie.get(field) or 0) - cutoff) <= 2
+                for field in ("score", "audience") for cutoff in (MIN_SCORE, 90)))
+
+
 def priority(movie):
     missing_count = missing_qualifying_count(movie)
     lower_score = min(movie.get("score") or 0, movie.get("audience") or 0)
@@ -421,11 +429,15 @@ def priority(movie):
 
 
 def scheduled_pages(jobs, cache, hints=None):
-    """Fill unchecked pages while rotating previously attempted pages oldest first."""
-    new, repeats = [], []
+    """Fill unchecked pages and alternate priority revisits with the older backlog."""
+    new, urgent, repeats = [], [], []
+    year = datetime.now(timezone.utc).year
     for path, movies in jobs.items():
-        rank = min((priority(m), path != m.get("rtPath"), -m["popularity"]) for m in movies)
+        rank = min((priority(m), not weekly_score_check(m, year), path != m.get("rtPath"), -m["popularity"])
+                   for m in movies)
+        important = any(weekly_score_check(m, year) or missing_qualifying_count(m) for m in movies)
         if hints is not None:
+            important = important or hints.get(path) == 0
             rank = (hints.get(path, 2), *rank)
         due, record = cache.get(path, ("", None))
         checked = max((m.get("rtScorecard", {}).get("checked", "") for m in movies
@@ -434,7 +446,7 @@ def scheduled_pages(jobs, cache, hints=None):
                         if m.get("rtRejectedPage", {}).get("path") == path), default="")
         checked = max(checked, rejected, (record or {}).get("checked", ""))
         if due or checked:
-            repeats.append((checked or due, rank, path))
+            (urgent if important else repeats).append((checked or due, rank, path))
         else:
             new.append((rank, path))
     def ordered(entries):
@@ -456,7 +468,7 @@ def scheduled_pages(jobs, cache, hints=None):
             if group:
                 years.append(group)
 
-    revisits = iter(ordered(repeats))
+    revisits = (p for pair in zip_longest(ordered(urgent), ordered(repeats)) for p in pair if p)
     for index, path in enumerate(ordered(new), 1):
         yield path
         if index % 4 == 0:
@@ -571,7 +583,8 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
     jobs = defaultdict(list)
     resolved = {}
     now = datetime.now(timezone.utc)
-    today, oldest = now.date(), (now - WEEK).date().isoformat()
+    today = now.date()
+    weekly, monthly = ((today - WEEK * weeks).isoformat() for weeks in (1, 4))
     def apply(movie, path, record):
         canonical = record.get("canonicalPath", path)
         if confirmed(movie, path, record, paths.get(movie["id"]), identities, reviewed.get(movie["id"])):
@@ -671,6 +684,11 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                         continue
                 if record:
                     apply(m, probe, record)
+                # A fresh discovery signal or a qualifying score without counts
+                # can bring a stable older card back into the weekly queue.
+                frequent = (weekly_score_check(m, today.year) or missing_qualifying_count(m)
+                            or probe in (hints or {}))
+                oldest = weekly if frequent else monthly
                 if due <= today.isoformat() and (not record or record.get("checked", "") <= oldest):
                     jobs[probe].append(m)
                 if m["id"] in resolved:

@@ -1,4 +1,9 @@
 """Enumerate US JustWatch movie offers independently of scores, checking the source totals."""
+import gzip
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 
 
 class IncompleteInventory(ValueError):
@@ -169,47 +174,91 @@ def year_range_counts(graphql, packages, ranges):
     return result
 
 
-def reconciled_year_groups(scan, measure):
-    """Stage verified date partitions before publishing; reread only ranges that changed."""
-    import json
-    import tempfile
-    with tempfile.TemporaryFile() as spool:
-        chunks = {}
+def _encode(value):
+    return gzip.compress(json.dumps(value, separators=(",", ":")).encode(), compresslevel=1)
 
-        def stage(scope, nodes):
-            offset = spool.seek(0, 2)
-            raw = json.dumps(nodes, separators=(",", ":")).encode()
-            spool.write(raw)
-            chunks[scope] = (offset, len(raw), len(nodes))
 
-        for lo, hi, nodes in scan(1, 9999, 0):
+def load_stage(db, name):
+    row = db.execute("SELECT body FROM stages WHERE name=?", (name,)).fetchone()
+    return json.loads(gzip.decompress(row[0])) if row else None
+
+
+def save_stage(db, name, value):
+    with db:
+        db.execute("INSERT OR REPLACE INTO stages VALUES (?,?)", (name, _encode(value)))
+
+
+@contextmanager
+def offer_checkpoint(path, scope):
+    """Resume a recent attempt on the same input, never a prior week's availability."""
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS stages(name TEXT PRIMARY KEY, body BLOB)")
+        db.execute("CREATE TABLE IF NOT EXISTS ranges(lo INTEGER PRIMARY KEY, hi INTEGER, n INTEGER, body BLOB)")
+        now = datetime.now(timezone.utc)
+        key = [1, scope, *now.isocalendar()[:2]]
+        info = load_stage(db, "input")
+        if (not info or info["key"] != key or
+                not timedelta(0) <= now - datetime.fromisoformat(info["started"]) < timedelta(hours=6)):
+            with db:
+                db.execute("DELETE FROM stages")
+                db.execute("DELETE FROM ranges")
+                save_stage(db, "input", {"key": key, "started": now.isoformat()})
+        yield db
+
+
+def stored_year_groups(db):
+    """Decode one range at a time and reconcile listings that moved between ranges."""
+    seen = {}
+    for count, raw in db.execute("SELECT n,body FROM ranges ORDER BY lo"):
+        nodes = json.loads(gzip.decompress(raw))
+        if len(nodes) != count:
+            raise IncompleteInventory("Incomplete saved year range")
+        group = []
+        for node in nodes:
+            key, year = node["id"], node["content"]["originalReleaseYear"]
+            if key in seen:
+                if seen[key] != year:
+                    raise IncompleteInventory(f"Conflicting current release years for {key}")
+                continue
+            seen[key] = year
+            group.append(node)
+        yield group
+
+
+def reconciled_year_groups(scan, measure, checkpoint=None):
+    """Resume complete ranges, then recheck every count and repair only changed ranges."""
+    if checkpoint is None:
+        with offer_checkpoint("", None) as db:
+            yield from reconciled_year_groups(scan, measure, db)
+        return
+
+    def stage(scope, nodes):
+        with checkpoint:
+            checkpoint.execute("INSERT OR REPLACE INTO ranges VALUES (?,?,?,?)",
+                               (*scope, len(nodes), _encode(nodes)))
+
+    chunks = {(lo, hi): n for lo, hi, n in checkpoint.execute("SELECT lo,hi,n FROM ranges ORDER BY lo")}
+    if chunks:
+        print(f"Rechecking {len(chunks)} saved release-year ranges.", flush=True)
+    first = max((hi for _, hi in chunks), default=0) + 1
+    if first <= 9999:
+        for lo, hi, nodes in scan(first, 9999, 0):
             stage((lo, hi), nodes)
-        for attempt in range(3):
-            expected = measure(list(chunks))
-            changed = [scope for scope, (_, _, count) in chunks.items() if count != expected[scope]]
-            if not changed:
-                break
-            if attempt == 2:
-                raise IncompleteInventory(f"Release-year source counts did not reconcile for {changed}")
-            for lo, hi in changed:
-                rows = {}
-                for _, _, nodes in scan(lo, hi, attempt + 1):
-                    rows.update({n["id"]: n for n in nodes})
-                stage((lo, hi), list(rows.values()))
-
-        seen = {}
-        for offset, size, _ in chunks.values():
-            spool.seek(offset)
-            group = []
-            for node in json.loads(spool.read(size)):
-                key, year = node["id"], node["content"]["originalReleaseYear"]
-                if key in seen:
-                    if seen[key] != year:
-                        raise IncompleteInventory(f"Conflicting current release years for {key}")
-                    continue
-                seen[key] = year
-                group.append(node)
-            yield group
+            chunks[lo, hi] = len(nodes)
+    for attempt in range(3):
+        expected = measure(list(chunks))
+        changed = [scope for scope, count in chunks.items() if count != expected[scope]]
+        if not changed:
+            break
+        if attempt == 2:
+            raise IncompleteInventory(f"Release-year source counts did not reconcile for {changed}")
+        for lo, hi in changed:
+            rows = {}
+            for _, _, nodes in scan(lo, hi, attempt + 1):
+                rows.update({n["id"]: n for n in nodes})
+            stage((lo, hi), list(rows.values()))
+            chunks[lo, hi] = len(rows)
+    yield from stored_year_groups(checkpoint)
 
 
 def _undated_counts(graphql, base, scopes, page_size=1):

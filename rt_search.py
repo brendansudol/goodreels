@@ -10,6 +10,7 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -68,6 +69,8 @@ def search_movie(hit, checked):
 class MovieSearch:
     def __init__(self):
         self.url = None
+        self.cached_titles = 0
+        self.queried_titles = 0
         self.headers = {"User-Agent": AGENT, "Accept-Encoding": "gzip", "Content-Type": "application/json"}
 
     def configure(self):
@@ -112,41 +115,50 @@ class MovieSearch:
                 yield {"year": year, "total": total, "returned": len(rows), "checked": checked,
                        "movies": [row for row in rows if row]}
 
-    def titles(self, keys, cache_path=":memory:"):
+    def titles(self, keys, cache_path=":memory:", weekly_keys=None):
         """Yield ((title, year), candidate records) for ordinary title searches.
 
-        Use year zero for an undated listing. Empty results are cached for one
-        week too. Each batch commits before the next network request.
+        Rotate older queries, including empty results, over four weekly runs.
+        A widened search has year zero but inherits the original film's schedule.
         """
         keys = list(dict.fromkeys(keys))
         today = datetime.now(timezone.utc).date()
-        checked, oldest = today.isoformat(), (today - timedelta(days=7)).isoformat()
+        if weekly_keys is None:
+            weekly_keys = {k for k in keys if not k[1] or k[1] >= today.year - 2}
+        checked = today.isoformat()
+        weekly = (today - timedelta(days=7)).isoformat()
+        monthly = (today - timedelta(days=28)).isoformat()
+        rotation = ((today.toordinal() - 1) // 7) % 4
         with closing(sqlite3.connect(cache_path, timeout=30)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS searches(title TEXT NOT NULL, year INTEGER NOT NULL, "
                        "checked TEXT NOT NULL, hits TEXT NOT NULL, PRIMARY KEY(title, year))")
-            for start in range(0, len(keys), TITLE_BATCH):
-                group = keys[start:start + TITLE_BATCH]
-                rows, pending = {}, []
+            rows, pending = {}, []
+            for key in keys:
+                slot = sha256(key[0].encode()).digest()[0] % 4
+                oldest = weekly if key in weekly_keys or slot == rotation else monthly
+                saved = db.execute("SELECT hits FROM searches WHERE title=? AND year=? AND checked>?",
+                                   (*key, oldest)).fetchone()
+                if saved:
+                    rows[key] = json.loads(saved[0])
+                else:
+                    pending.append(key)
+            # Pack the misses together, even if most keys were cache hits.
+            self.cached_titles += len(rows)
+            self.queried_titles += len(pending)
+            for start in range(0, len(pending), TITLE_BATCH):
+                group = pending[start:start + TITLE_BATCH]
+                queries = []
                 for title, year in group:
-                    saved = db.execute("SELECT hits FROM searches WHERE title=? AND year=? AND checked>?",
-                                       (title, year, oldest)).fetchone()
-                    if saved:
-                        rows[title, year] = json.loads(saved[0])
-                    else:
-                        pending.append((title, year))
-                if pending:
-                    queries = []
-                    for title, year in pending:
-                        filters = PUBLIC_MOVIES
-                        if year:
-                            filters += f" AND releaseYear >= {int(year)-4} AND releaseYear <= {int(year)+4}"
-                        queries.append({"query": title[:220], "filters": filters, "hitsPerPage": 8})
-                    results = self.request(queries)
-                    with db:
-                        for key, response in zip(pending, results):
-                            hits = [search_movie(hit, checked) for hit in response["hits"]]
-                            rows[key] = [hit for hit in hits if hit]
-                            db.execute("INSERT OR REPLACE INTO searches VALUES(?,?,?,?)",
-                                       (*key, checked, json.dumps(rows[key], separators=(",", ":"))))
-                for key in group:
-                    yield key, rows[key]
+                    filters = PUBLIC_MOVIES
+                    if year:
+                        filters += f" AND releaseYear >= {int(year)-4} AND releaseYear <= {int(year)+4}"
+                    queries.append({"query": title[:220], "filters": filters, "hitsPerPage": 8})
+                results = self.request(queries)
+                with db:
+                    for key, response in zip(group, results):
+                        hits = [search_movie(hit, checked) for hit in response["hits"]]
+                        rows[key] = [hit for hit in hits if hit]
+                        db.execute("INSERT OR REPLACE INTO searches VALUES(?,?,?,?)",
+                                   (*key, checked, json.dumps(rows[key], separators=(",", ":"))))
+            for key in keys:
+                yield key, rows[key]

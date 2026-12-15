@@ -3,3 +3,4 @@ __pycache__/
 *.py[cod]
 /data/.rt-*
 /data/.refresh.lock
+/data/.refresh-offers.sqlite3*
