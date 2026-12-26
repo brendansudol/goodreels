@@ -30,6 +30,7 @@ AUDIENCE_BAND = re.compile(r"(Fewer than )?(\d+(?:,\d{3})*(?:\.\d+)?)([KM]?)(\+?
 WEEK = timedelta(days=7)
 DATA = Path(__file__).resolve().parent / "data"
 DEFAULT_LIMIT = 500
+RECOVERY = -1
 
 
 def parse_scorecard(card):
@@ -443,7 +444,7 @@ def priority(movie):
 
 def scheduled_pages(jobs, cache, hints=None):
     """Order candidate paths for discovery or unresolved catalog matches."""
-    new, urgent, repeats = [], [], []
+    recoveries, new, urgent, repeats = [], [], [], []
     year = datetime.now(timezone.utc).year
     for path, movies in jobs.items():
         rank = min((priority(m), not weekly_score_check(m, year), path != m.get("rtPath"), -m["popularity"])
@@ -458,7 +459,9 @@ def scheduled_pages(jobs, cache, hints=None):
         rejected = max((m["rtRejectedPage"]["checked"] for m in movies
                         if m.get("rtRejectedPage", {}).get("path") == path), default="")
         checked = max(checked, rejected, (record or {}).get("checked", ""))
-        if due or checked:
+        if hints is not None and hints.get(path) == RECOVERY:
+            recoveries.append((checked or due, rank, path))
+        elif due or checked:
             (urgent if important else repeats).append((checked or due, rank, path))
         else:
             new.append((rank, path))
@@ -481,6 +484,7 @@ def scheduled_pages(jobs, cache, hints=None):
             if group:
                 years.append(group)
 
+    yield from ordered(recoveries)
     revisits = (p for pair in zip_longest(ordered(urgent), ordered(repeats)) for p in pair if p)
     for index, path in enumerate(ordered(new), 1):
         yield path
@@ -652,10 +656,32 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
         return exact_edition_credits(movie, path, record) and matches_store(movie, record)
     if not same_edition(movie, path, record):
         return False
+    # A festival premiere and a wider release can both be on the film page.
+    # Accept the alternate year only with the full, exact edition credits.
+    if (movie.get("year") in record.get("releaseYears", []) and record.get("year")
+            and 0 < abs(movie["year"] - record["year"]) <= 2
+            and exact_edition_credits(movie, path, {**record, "year": movie["year"]})):
+        return True
     if not movie.get("year") and exact_edition_credits(movie, path, record, allow_undated=True):
         if matches_store(movie, record, undated_credits=True):
             return True
     return path == imdb_path or matches_store(movie, record) or matches_credits(movie, record)
+
+
+def verified_prior(movie, old, imdb_path, identities, fix=None):
+    """Revalidate a saved page against today's listing, even after an IMDb correction."""
+    path, card = old.get("rtPath"), old.get("rtScorecard", {})
+    if (not path or not card.get("title") or movie["id"] != old.get("id")
+            or movie.get("path") != old.get("path")
+            or not confirmed(movie, path, card, imdb_path, identities, fix)):
+        return False
+    if movie.get("imdbId") == old.get("imdbId") or fix:
+        return True
+    # A recycled listing must not inherit the prior film's metadata. Require
+    # the current crosswalk or independent credits and the same retail product.
+    return bool(movie.get("path") and normalized(movie["title"]) == normalized(old["title"])
+                and (path == imdb_path or (exact_edition_credits(movie, path, card)
+                                           and matches_store(movie, card))))
 
 
 def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None,
@@ -711,14 +737,18 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             if m.get("yearSource") == "Rotten Tomatoes":
                 del m["yearSource"]
                 m["year"] = None
+            path = paths.get(m["id"])
+            retained = verified_prior(m, old, path, identities, reviewed.get(m["id"]))
             if (old.get("imdbId"), old.get("path")) != (m.get("imdbId"), m.get("path")):
-                old = {}
-            if old.get("directors") and not m.get("directors"):
+                if not retained:
+                    old = {}
+            elif old.get("directors") and not m.get("directors"):
                 m["directors"] = old["directors"]
             evidence = m.pop("_rtCreditEvidence", {})
-            path = paths.get(m["id"])
             if m["id"] in reviewed:
                 path = reviewed[m["id"]]["rtPath"]
+            elif retained and (not path or old.get("imdbId") != m.get("imdbId")):
+                path = old["rtPath"]
             elif nominated_paths and nominated_paths.get(m["id"]):
                 candidate = nominated_paths[m["id"]]
                 if not conflicting_id(m, candidate, identities):

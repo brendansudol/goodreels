@@ -16,13 +16,14 @@ from audience_catalog import (MIN_SCORE, JustWatchPaused, has_qualifying_score, 
 from audit_store_products import lookup_products
 from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
                            apply_scorecard, confirmed, default_streaming_movie, film_paths, missing_qualifying_count, offer_product,
-                           rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection)
+                           rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection, verified_prior)
 from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
                              offer_checkpoint, load_stage, save_stage, stored_year_groups,
                              undated_listings, source_totals, IncompleteInventory)
 from rt_search import MovieSearch
 from discovery import screen_offers
 from count_archive import apply_archives, load_archives
+from catalog_audit import CatalogAudit
 
 ROOT = Path(__file__).resolve().parent
 SERVICES = {
@@ -398,18 +399,17 @@ def verify_retention(groups, catalog, previous, id_map):
         missing[old["id"]] = old
     if not missing:
         return
-    losses = []
-    mapped = film_paths(missing.values(), id_map)
+    offered = []
     for nodes in groups:
-        offered = [movie(node, allow_unrated=True) for node in nodes if node["id"] in missing]
-        offered = [m for m in offered if m]
-        fixes = reviewed_matches(offered) if offered else {}
-        for item in offered:
-            old = missing[item["id"]]
-            if (item.get("imdbId") == old.get("imdbId") and item["path"] == old["path"]
-                    and confirmed(item, old["rtPath"], old["rtScorecard"], mapped.get(item["id"]),
-                                  id_map, fixes.get(item["id"]))):
-                losses.append(item["title"])
+        for node in nodes:
+            if node["id"] in missing:
+                item = movie(node, allow_unrated=True)
+                if item:
+                    offered.append(item)
+    mapped = film_paths(offered, id_map)
+    fixes = reviewed_matches(offered)
+    losses = [item["title"] for item in offered
+              if verified_prior(item, missing[item["id"]], mapped.get(item["id"]), id_map, fixes.get(item["id"]))]
     if losses:
         raise ValueError(f"{len(losses)} still-offered movies lost their verified scorecards: "
                          + ", ".join(losses[:12]))
@@ -427,7 +427,7 @@ def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limi
     print(f"{notice} Added {added:,} scorecard-confirmed movies from the offer census.", flush=True)
 
 
-def discover_offered(groups, catalog, id_map, previous, limit, year=None):
+def discover_offered(groups, catalog, id_map, previous, limit, year=None, audit=None):
     current = datetime.now(timezone.utc)
     undated_ids = set()
     dated_details = set()
@@ -445,9 +445,11 @@ def discover_offered(groups, catalog, id_map, previous, limit, year=None):
     search = MovieSearch()
     candidates, paths, hints, coverage = screen_offers(
         observed_groups(), search, catalog, previous, id_map, movie, reviewed_matches,
-        year or 1870, year or current.year + 1, ROOT / "data" / ".rt-title-search.sqlite3")
+        year or 1870, year or current.year + 1, ROOT / "data" / ".rt-title-search.sqlite3", audit=audit)
     print(f"Rotten Tomatoes title searches: {search.cached_titles:,} cached, {search.queried_titles:,} requested.", flush=True)
     verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit)
+    if audit:
+        audit.candidates, audit.paths = candidates, paths
     for i, path in paths.items():
         row = candidates[i]
         if hints.get(path) == 0 and not row.get("rtScorecard"):
@@ -520,7 +522,7 @@ def apply_browse(item, record):
         item["criticFromBrowse"] = True
 
 
-def add_audience(catalog, ratings, previous=None, groups=()):
+def add_audience(catalog, ratings, previous=None, groups=(), id_map=None):
     if previous is None:
         previous = previous_movies()
     remaining = {imdb: r for imdb, r in ratings.items() if has_qualifying_score(r)}
@@ -561,8 +563,13 @@ def add_audience(catalog, ratings, previous=None, groups=()):
         imdb = (node["content"]["externalIds"] or {}).get("imdbId")
         record = remaining.get(imdb)
         old = saved.get(node["id"], {})
-        if (not record and old and imdb == old.get("imdbId")
-                and node["content"]["fullPath"] == old.get("path")):
+        if not record and old and node["content"]["fullPath"] == old.get("path"):
+            if imdb != old.get("imdbId"):
+                current = movie(node, allow_unrated=True)
+                if not current or not verified_prior(
+                        current, old, film_paths([current], id_map or {}).get(node["id"]),
+                        id_map or {}, reviewed_matches([current]).get(node["id"])):
+                    return False
             record = {**old["rtScorecard"], "rtPath": old["rtPath"]}
         if record:
             item = movie(node, record)
@@ -657,7 +664,7 @@ def prepare_offers(checkpoint, id_map, previous):
     with ThreadPoolExecutor(max_workers=1) as pool:
         audience = pool.submit(rated_movies, id_map)
         catalog = stage_offers(checkpoint, editions)
-        add_audience(catalog, audience.result(), previous, verified_groups(checkpoint))
+        add_audience(catalog, audience.result(), previous, verified_groups(checkpoint), id_map)
     matched = {"catalog": catalog, "editions": editions, "checked": datetime.now(timezone.utc).isoformat()}
     save_stage(checkpoint, "matched", matched)
     return matched
@@ -689,6 +696,8 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
     id_map = identities()
     coverage = snapshot.get("coverage")
     offers_updated = None
+    audit = None
+    audit_output = os.environ.get("GOODREELS_AUDIT")
     if scores_only:
         if not previous:
             raise ValueError("A catalog is required for a scores-only refresh.")
@@ -709,13 +718,23 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
                                            raise_on_pause=True, overdue_reserve=overdue_reserve)
             except ScorecardsPaused as error:
                 raise ValueError(f"{error} The previous snapshot stays live.") from error
+            if audit_output and discovery_year is None:
+                audit = CatalogAudit(previous, ROOT / "data" / ".rt-scorecards.sqlite3")
             result = discover_offered(verified_groups(checkpoint), catalog, id_map, previous,
-                                      discovery_limit, discovery_year)
-            verify_retention(verified_groups(checkpoint), catalog, previous, id_map)
+                                      discovery_limit, discovery_year, audit)
+            try:
+                verify_retention(verified_groups(checkpoint), catalog, previous, id_map)
+            except ValueError:
+                if audit:
+                    audit.write(audit.report(catalog), audit_output, os.environ.get("GITHUB_STEP_SUMMARY"),
+                                complete=False)
+                raise
             combine_reviewed_editions(catalog, previous, editions)
             if discovery_year is None or not coverage:
                 coverage = result
     apply_archives(catalog, previous, *archives)
+    if audit:
+        audit.write(audit.report(catalog), audit_output, os.environ.get("GITHUB_STEP_SUMMARY"))
     if not scores_only or list(catalog.values()) != previous:
         save(catalog, snapshot if scores_only else None, coverage, offers_updated)
     print(notice, flush=True)

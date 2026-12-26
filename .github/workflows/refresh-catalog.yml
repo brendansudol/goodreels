@@ -96,7 +96,18 @@ jobs:
         run: test -s data/.refresh-offers.sqlite3
       - name: Finish availability checks and refresh scores and review counts
         id: scores
+        env:
+          GOODREELS_AUDIT: ${{ runner.temp }}/catalog-audit.json
         run: python3 -u refresh_catalog.py --offer-budget-minutes 240 --scorecard-limit 3000 --overdue-reserve 1500
+      - name: Save catalog departures and unmatched high scores
+        if: ${{ !cancelled() && (steps.scores.outcome == 'success' || steps.scores.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: catalog-audit
+          path: ${{ runner.temp }}/catalog-audit.json
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 30
       - name: Keep additional progress for a retry
         if: ${{ failure() && steps.scores.outcome == 'failure' }}
         uses: actions/cache/save@v5

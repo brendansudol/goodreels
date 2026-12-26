@@ -567,7 +567,8 @@ class Scores(unittest.TestCase):
              patch.object(refresh, "movie", side_effect=lambda n: None if n is unknown else n):
             candidates = refresh.stage_offers(None, {})
         self.assertEqual(set(candidates), {"known"})
-        def check_year(groups, *args):
+        def check_year(groups, *args, audit=None):
+            self.assertIsNone(audit)
             self.assertEqual(list(groups), [[unknown]])
             return {}, {}, {}, {}
         with patch.object(refresh, "screen_offers", side_effect=check_year), patch.object(refresh, "verify_discoveries"):
@@ -583,6 +584,20 @@ class Scores(unittest.TestCase):
                                      [old], {old["rtPath"]: old["imdbId"]})
         with patch.object(refresh, "movie", return_value=None):
             refresh.verify_retention([[{"id": old["id"]}]], {}, [old], {old["rtPath"]: old["imdbId"]})
+
+    def test_corrected_id_reuses_the_census_and_is_covered_by_retention(self):
+        node = listing("tm1", "corrected")
+        old = film(imdb="wrong", rtScorecard=primary(checked="2026-11-20"))
+        ids = {old["rtPath"]: "corrected"}
+        result = {}
+        with patch.object(refresh, "detail_batch", side_effect=AssertionError("unexpected detail")):
+            refresh.add_audience(result, {}, [old], [[node]], ids)
+        self.assertEqual(result["tm1"]["imdbId"], "corrected")
+        self.assertEqual(result["tm1"]["services"], {"Netflix": "https://www.netflix.com/title/123"})
+        with self.assertRaisesRegex(ValueError, "still-offered"):
+            refresh.verify_retention([[node]], {}, [old], ids)
+        node["content"]["runtime"] = 130
+        refresh.verify_retention([[node]], {}, [old], ids)
 
     def test_weekly_default_shelf_uses_both_cutoffs_and_count_fallback(self):
         movie = film(score=90, audience=80, rtScorecard={"criticReviews": None, "audienceCountMin": 50},
@@ -645,8 +660,9 @@ class Scores(unittest.TestCase):
     def test_score_failure_resumes_verified_offers_and_never_publishes_partial_data(self):
         row = listing("tm1", "tt1")
         ratings = {"tt1": {"title": "Example", "audience": 91, "rtPath": "/m/example"}}
-        def screen(groups, *args):
+        def screen(groups, *args, audit=None):
             self.assertEqual([n for group in groups for n in group], [row])
+            self.assertIsNotNone(audit)
             return {}, {}, {}, {2024: {"offered": 1}}
         with tempfile.TemporaryDirectory() as directory, patch.object(refresh, "ROOT", Path(directory)), \
              patch.object(refresh, "identities", return_value={}), patch.object(refresh, "rated_movies", return_value=ratings) as rated, \
@@ -657,7 +673,8 @@ class Scores(unittest.TestCase):
              patch.object(refresh, "detail_batch", side_effect=AssertionError("unexpected detail")), \
              patch.object(refresh, "load_archives", return_value=({}, {})), \
              patch.object(refresh, "add_review_counts", side_effect=[TimeoutError(), "checked", "checked"]) as checks, \
-             patch.object(refresh, "screen_offers", side_effect=screen), patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}):
+             patch.object(refresh, "screen_offers", side_effect=screen), \
+             patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": "", "GOODREELS_AUDIT": directory + "/report.json"}):
             (refresh.ROOT / "data").mkdir()
             target = refresh.ROOT / "data" / "catalog.js"
             target.write_text('window.GOODREEL_CATALOG={"updated":"before","movies":[]};')
@@ -671,6 +688,7 @@ class Scores(unittest.TestCase):
             self.assertEqual(upkeep.args[3], 2250)
             self.assertEqual(upkeep.kwargs["overdue_reserve"], 1500)
             self.assertEqual(discovery.args[3], 750)
+            self.assertEqual(json.loads((Path(directory) / "report.json").read_text())["departures"], [])
             scan.assert_called_once()
             rated.assert_called_once()
             saved = refresh.previous_snapshot()

@@ -293,7 +293,7 @@ class OfferedInventoryTests(unittest.TestCase):
         indexed = {"id": "indexed", "content": {"originalReleaseYear": 2026}}
         extra = {"id": "extra", "content": {"originalReleaseYear": 2026}}
         snapshot = {"coverage": {"undatedListingIds": ["extra"]}}
-        def screen(groups, *args):
+        def screen(groups, *args, audit=None):
             self.assertEqual([n["id"] for group in groups for n in group], ["indexed", "extra"])
             return {}, {}, {}, {}
         with patch.object(refresh, "inventory_batches", return_value=[(2026, 2026, [indexed])]), \

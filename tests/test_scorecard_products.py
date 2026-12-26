@@ -32,6 +32,38 @@ def card(**changes):
 
 
 class ScorecardProductTests(unittest.TestCase):
+    def test_changed_imdb_id_revalidates_saved_card_without_fetching_or_borrowing_credits(self):
+        prior = film(imdbId="correct-id", rtPath=PATH, rtScorecard=card())
+        identities = {PATH: "correct-id"}
+        with tempfile.TemporaryDirectory() as folder, patch.object(rt, "fetch_scorecard") as fetch:
+            for changes in ({}, {"minutes": 134}, {"directors": []}, {"stores": {}},
+                            {"path": "/us/movie/waves-extended-edition"}, {"title": "Other"}):
+                with self.subTest(changes=changes):
+                    movie = film(**changes)
+                    rt.add_review_counts({"example": movie}, identities, [prior], 0, Path(folder) / "db", {})
+                    self.assertEqual("rtScorecard" in movie, not changes)
+            fetch.assert_not_called()
+
+    def test_alternate_release_year_requires_explicit_year_exact_credits_and_no_id_conflict(self):
+        movie = film(year=2020)
+        page = card(releaseYears=[2019, 2020], retailerIds={})
+        self.assertTrue(rt.confirmed(movie, PATH, page, None, {}))
+        self.assertFalse(rt.confirmed(movie, PATH, page, None, {PATH: "other"}))
+        for changes in ({"releaseYears": [2019, 2021]}, {"minutes": 134}, {"director": "Somebody Else"},
+                        {"title": "Waves: Director's Cut"}, {"year": 1994}):
+            self.assertFalse(rt.confirmed(movie, PATH, {**page, **changes}, None, {}))
+
+    def test_force_awakens_correction_requires_the_exact_listing_product_and_page(self):
+        movie = film(id="tm7", imdbId="tt29895037", title="Star Wars: The Force Awakens", year=2015,
+                     minutes=136, path="/us/movie/star-wars-the-force-awakens",
+                     stores={"Fandango at Home": {"rent": {"url": "https://athome.fandango.com/content/browse/details/659626"}}})
+        rule = rt.reviewed_matches([movie])["tm7"]
+        page = card(title=movie["title"], year=2015, minutes=138)
+        self.assertTrue(rt.confirmed(movie, rule["rtPath"], page, None, {}, rule))
+        self.assertFalse(rt.confirmed(movie, rule["rtPath"], dict(page, minutes=152), None, {}, rule))
+        for changes in ({"minutes": 141}, {"stores": {}}, {"year": 2020}, {"imdbId": "other"}):
+            self.assertFalse(rt.reviewed_matches([{**movie, **changes}]))
+
     def test_reviewed_films_survive_changed_listing_ids_and_retail_offers(self):
         apple = "https://tv.apple.com/us/movie/metropolis/umc.cmc.77qb1mzju1ufshb6ztfi51gbu?playableId=tvs.sbd.9001%3A1355571732"
         netflix = "https://www.netflix.com/title/557010"

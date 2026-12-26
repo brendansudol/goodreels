@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from audience_catalog import MIN_SCORE, has_qualifying_score
-from review_counts import (confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys,
+from review_counts import (RECOVERY, confirmed, conflicting_id, exact_edition_credits, film_paths, name_keys,
                            normalized, rejected_paths, weekly_score_check)
 
 
@@ -50,9 +50,19 @@ class ScoreIndex:
         options = matches or disputed
         return options[0] if len(options) == 1 else None
 
+    def possible_high_scores(self, movie, primary):
+        """For human review only. These may be different films or editions."""
+        paths = {primary}
+        for name in name_keys(movie):
+            paths.update(self.names.get(name, ()))
+        return [self.rows[p] for p in sorted(paths - {None}) if p in self.rows
+                and has_qualifying_score(self.rows[p])
+                and (p == primary or not movie.get("year") or not self.rows[p].get("year")
+                     or abs(self.rows[p]["year"] - movie["year"]) <= 2)]
+
 
 def screen_offers(groups, search, catalog, previous, identities, movie_from_node, reviewed_matches,
-                  first_year, last_year, cache_path, blind_per_year=8):
+                  first_year, last_year, cache_path, blind_per_year=8, audit=None):
     """Scan every supplied offer. Reserve independent spot checks even where RT search has no match."""
     lookup = ScoreIndex()
     for result in search.annual(range(first_year, last_year + 1)):
@@ -111,6 +121,14 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
             item = catalog.get(movie_id, m)
             hit = match(m, fixes, mapped)
             card = item.get('rtScorecard')
+            if audit and not card:
+                signals = [hit] if hit and has_qualifying_score(hit) else []
+                if not hit:
+                    signals = lookup.possible_high_scores(m, mapped.get(movie_id))
+                if (item.get('rtPath') and has_qualifying_score(item)
+                        and item['rtPath'] not in {h['rtPath'] for h in signals}):
+                    signals.append(item)
+                audit.observe(m, signals)
             if card:
                 tally['previouslyVerified'] += 1
                 if (not hit or hit.get('checked', '') < card.get('checked', '')
@@ -120,14 +138,21 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 tally['matchedSearch'] += 1
             prior = saved.get(movie_id, {})
             prior_card = prior.get('rtScorecard', {})
-            same_listing = prior.get('imdbId') == m.get('imdbId') and prior.get('path') == m.get('path')
-            if (not card and prior.get('rtPath') and same_listing and prior['rtPath'] not in rejected_paths(m)
-                    and has_qualifying_score(prior_card)):
-                # Keep an independently verified film in the queue while the
-                # offer remains live, even if both discovery indexes drop it.
+            # The listing ID and stable URL can nominate a page across an IMDb
+            # correction. Only the individual page can establish a match.
+            retry = None
+            if (prior.get('rtPath') and prior.get('path') == m.get('path')
+                    and has_qualifying_score(prior_card)
+                    and (prior.get('imdbId') == m.get('imdbId')
+                         or (m.get('path') and normalized(m['title']) == normalized(prior['title'])))):
+                retry = prior['rtPath']
+            elif audit and not card:
+                retry = audit.retry_path(m)
+            if not card and retry and retry not in rejected_paths(m):
                 candidates[movie_id] = dict(item)
-                paths[movie_id] = prior['rtPath']
-                hints.setdefault(prior['rtPath'], 1)
+                paths[movie_id] = retry
+                if hints.get(retry) != 0:
+                    hints[retry] = RECOVERY
             correction = fixes.get(movie_id)
             if not card and correction:
                 # A reviewed product can identify a film even when RT search
@@ -143,7 +168,7 @@ def screen_offers(groups, search, catalog, previous, identities, movie_from_node
                 path = hit['rtPath']
                 paths[movie_id] = path
                 both = min(hit.get('score') or 0, hit.get('audience') or 0) >= MIN_SCORE
-                hints[path] = min(hints.get(path, 2), 0 if both else 1)
+                hints[path] = 0 if both else min(hints.get(path, 2), 1)
                 tally['nominatedBoth' if both else 'nominatedSingle'] += 1
             elif movie_id not in candidates:
                 # Rotate low/unknown-score controls independently of listing popularity.
