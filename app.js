@@ -51,6 +51,7 @@
     sort: '<path d="M4 6h16M4 12h11M4 18h6"/>',
     star: '<path d="m12 2 3 6.5 7 1-5.1 4.9 1.3 7L12 18l-6.2 3.4 1.3-7L2 9.5l7-1Z"/>',
     arrow: '<path d="M3 12h17m-7-7 7 7-7 7"/>',
+    ticket: '<path d="M4 5h16a1.5 1.5 0 0 1 1.5 1.5v3a2.5 2.5 0 0 0 0 5v3A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-3a2.5 2.5 0 0 0 0-5v-3A1.5 1.5 0 0 1 4 5ZM15.3 5v2m0 4v2m0 4v2"/>',
     laurels: ["", "translate(24 0) scale(-1 1)"].map((transform) =>
       `<g transform="${transform}"><path d="M14 21C6.5 20.1 2.1 13.2 6.1 5" stroke-width="1.3"/>
        <path fill="currentColor" stroke="none" d="M4.5 7.7C4 5 6.2 2.4 8.7 1.8 8.5 4.4 7 6.9 4.5 7.7ZM4.1 11C1.6 9.8.8 7.8 1.5 5.1c2 1.4 3 3.6 2.6 5.9Zm.1 1.1C4.2 9.6 6 8.1 8.1 7.5c-.3 2.2-1.5 4-3.9 4.6Zm.7 3.4c-2.6-.2-4.2-2.2-4.6-4.8 2.4.9 4.2 2.3 4.6 4.8Zm1.3 1.7c-1.2-2.2-.5-4.5 1.4-6.3 1.1 2.5.5 4.5-1.4 6.3ZM9 19.4C6.1 20.5 3.7 19 2.4 17c2.2-.2 4.9.3 6.6 2.4Zm1.3.2c-2.1-1.3-2.4-3.3-1.6-5.4 1.8 1.5 2.5 3.2 1.6 5.4Z"/></g>`
@@ -139,18 +140,15 @@
     const included = (key) => accoladeLists.get(key).films.has(id);
     return state.matchAll ? state.accolades.every(included) : state.accolades.some(included);
   }
-  const colors = {
-    Netflix: "#df2631",
-    "Prime Video": "#179bd5",
-    "Disney+": "#375bb7",
-    Hulu: "#129562",
-    "HBO Max": "#5146ad",
-    "Apple TV": "#343531",
-    Peacock: "#c78911",
-    "Paramount+": "#2772bf",
-    "Amazon Video": "#179bd5",
-    "Apple TV Store": "#343531",
-    "Fandango at Home": "#b95622",
+  const providerMarks = {
+    Netflix: ["N", "#df2631"],
+    "Prime Video": ["prime", "#1479ab"],
+    "Disney+": ["D+", "#375bb7"],
+    Hulu: ["hulu", "#0b794d"],
+    "HBO Max": ["max", "#161619"],
+    "Apple TV": ["tv", "#343531"],
+    Peacock: ["P", "#262526"],
+    "Paramount+": ["P+", "#175db6"],
   };
   const storeForService = {
     "Prime Video": "Amazon Video",
@@ -288,7 +286,7 @@
     if (meter === "popcornmeter" && card?.audienceCountLabel) return card.audienceCountLabel.toLowerCase();
     const n = countMinimum(m, meter);
     if (!Number.isInteger(n)) return "Count unavailable";
-    const unit = meter === "tomatometer" ? "critic review" : "rating";
+    const unit = meter === "tomatometer" ? "review" : "rating";
     const archived = m.archivedCounts?.[meters[meter].field];
     const year = archived ? ` (${archived.date.slice(0, 4)})` : "";
     return `${fmt(n)} ${unit}${n === 1 ? "" : "s"}${year}`;
@@ -300,10 +298,6 @@
     const description = title + " " + (percentage || "unavailable");
     return `<span class="score" role="img" aria-label="${esc(description)}" title="${esc(description)}">${icon(symbol)}${percentage || "—"}</span>`;
   }
-  const providerDot = (name) =>
-    `<span class="provider-dot" aria-hidden="true" style="--provider:${
-      colors[name] || "#888"
-    }"></span>`;
   function card(m) {
     const id = esc(m.id);
     const title = esc(displayTitle(m));
@@ -587,33 +581,40 @@
     dialog.setAttribute("aria-label", name);
     if (!dialog.open) {
       dialog.showModal();
-      dialogBody.scrollTop = 0;
+      dialog.scrollTop = 0;
     }
   }
   const dollars = new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
   });
-  function storeRow([name, offers], editions) {
-    const links = ["rent", "buy"]
-      .filter((kind) => offers[kind])
-      .map((kind) => {
-        const { url, price } = offers[kind];
-        const action = kind === "rent" ? "Rent" : "Buy";
-        const edition = editions?.[name]?.[kind];
-        const label = edition ? `${action} · ${edition}` : action;
-        const text = Number.isFinite(price)
-          ? `${label} ${dollars.format(price)}`
-          : label;
-        return `<a class="service-link" href="${esc(
-          url
-        )}" target="_blank" rel="noopener noreferrer" aria-label="${esc(
-          text
-        )} on ${esc(name)}">${esc(text)}</a>`;
-      });
-    return `<div class="store-row"><span class="store-name">${providerDot(
-      name
-    )}${esc(name)}</span><span>${links.join("")}</span></div>`;
+  function storeRow([name, offers], kinds, editions) {
+    const links = kinds.map((kind) => {
+      if (!offers[kind]) return "<td>—</td>";
+      const { url, price } = offers[kind];
+      const action = kind === "rent" ? "Rent" : "Buy";
+      const edition = editions?.[name]?.[kind];
+      const amount = Number.isFinite(price) ? dollars.format(price) : "";
+      const label = [action, edition, amount, "on " + name].filter(Boolean).join(" ");
+      return `<td><a class="service-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(label)}">
+        ${amount || action}${edition ? `<small>${esc(edition)}</small>` : ""}
+      </a></td>`;
+    });
+    return `<tr class="store-row"><th scope="row">${esc(name)}</th>${links.join("")}</tr>`;
+  }
+  function rentalOptions(stores, editions) {
+    const kinds = ["rent", "buy"].filter((kind) => stores.some(([, offers]) => offers[kind]));
+    if (!kinds.length) return "";
+    const heading = kinds.length === 2 ? "Rent or buy" : kinds[0] === "rent" ? "Rent" : "Buy";
+    const prices = stores.flatMap(([, offers]) => kinds.map((kind) => offers[kind]?.price)).filter(Number.isFinite);
+    const lowest = prices.length ? "From " + dollars.format(Math.min(...prices)) : "";
+    return `<details class="rental-options">
+      <summary>${icon("ticket")}${heading}<span class="offer-label">${lowest}</span>${icon("chevron")}</summary>
+      <table aria-label="U.S. rental and purchase options">
+        <thead><tr><th scope="col">Store</th>${kinds.map((k) => `<th scope="col">${k === "rent" ? "Rent" : "Buy"}</th>`).join("")}</tr></thead>
+        <tbody>${stores.map(entry => storeRow(entry, kinds, editions)).join("")}</tbody>
+      </table>
+    </details>`;
   }
   function detailRating(m, meter) {
     const { group, label, icon: symbol, field } = meters[meter];
@@ -622,10 +623,9 @@
     const archived = m.archivedCounts?.[field];
     const source = archived ? "Count recorded " + archived.date + " · " + archived.source
       : m.rtScorecard?.checked ? "Scorecard checked " + m.rtScorecard.checked + " UTC" : "";
-    const percentage = Number.isInteger(value) ? `${value}<small>%</small>` : '<span class="unavailable-score">Score unavailable</span>';
+    const percentage = Number.isInteger(value) ? `${value}<small>%</small>` : '<span role="img" aria-label="Score unavailable">—</span>';
     return `<div class="detail-rating" title="${esc([label, source].filter(Boolean).join(". "))}">
-      <dt>${icon(symbol)}${group}</dt>
-      <dd class="detail-score">${percentage}</dd>
+      <dt>${icon(symbol)}<span class="detail-score">${percentage}</span>${group}</dt>
       <dd class="review-count">${esc(count)}</dd>
     </div>`;
   }
@@ -635,68 +635,97 @@
     const subscriptions = services.map(([name, url]) => {
       const edition = m.editionInfo?.offers?.[name]?.stream;
       const label = [name, edition].filter(Boolean).join(" · ");
-      return `<div class="subscription-row"><a class="subscription-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
-        ${providerDot(name)}${esc(label)}</a><span>Subscription</span></div>`;
+      const [mark, color] = providerMarks[name] || [name[0], "#343531"];
+      return `<a class="subscription-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+        <span class="provider-mark" aria-hidden="true" style="background:${color}">${esc(mark)}</span>
+        <span>${esc(label)}</span><span class="offer-label">Subscription</span>${icon("arrow")}
+      </a>`;
     }).join("");
-    const paid = stores.length ? `<section class="rental-options">
-      <h4>Rent or buy</h4>
-      ${stores.map(entry => storeRow(entry, m.editionInfo?.offers)).join("")}
-    </section>` : "";
-    const unavailable = !services.length && !stores.length ? '<p class="source-note">No current U.S. listing for the selected viewing options.</p>' : "";
-    return `<section class="watch-options"><h3>Where to watch</h3>
-      ${subscriptions}${paid}${unavailable}</section>`;
+    const paid = rentalOptions(stores, m.editionInfo?.offers);
+    const unavailable = '<p class="source-note">No current U.S. listing for the selected viewing options.</p>';
+    return `<section class="watch-options" aria-label="Where to watch">${subscriptions + paid || unavailable}</section>`;
   }
   function updateDetailActions(row) {
     const seen = dialogBody.querySelector('[data-action="seen"]');
     const saved = dialogBody.querySelector('[data-action="saved"]');
     seen.setAttribute("aria-pressed", String(!!row.seen));
-    seen.innerHTML = icon(row.seen ? "check" : "eye") + (row.seen ? "Seen · mark unseen" : "Mark as seen");
+    seen.title = row.seen ? "Mark as unseen" : "Mark as seen";
+    seen.setAttribute("aria-label", seen.title);
+    seen.innerHTML = icon(row.seen ? "check" : "eye") + (row.seen ? "Seen" : "Mark as seen");
     saved.setAttribute("aria-pressed", String(!!row.saved));
-    saved.innerHTML = icon(row.saved ? "saved" : "bookmark") + watchlistActionLabel(row.saved);
+    saved.title = watchlistActionLabel(row.saved);
+    saved.setAttribute("aria-label", saved.title);
+    saved.innerHTML = row.saved ? icon("saved") + "In watchlist"
+      : icon("bookmark") + '<span><span class="save-prefix">Add to </span>watchlist</span>';
+  }
+  function movieAbout(m, title, directors, current, asOf) {
+    const rt = /^\/m\/[a-zA-Z0-9_-]+$/.test(m.rtPath)
+      ? "https://www.rottentomatoes.com" + m.rtPath
+      : "https://www.rottentomatoes.com/search?search=" + encodeURIComponent(m.title);
+    const checked = m.rtScorecard?.checked;
+    const description = (m.description || "").trim();
+    // Prefer a complete opening sentence. Keep the original text available in full.
+    const preview = description.length <= 160 ? description
+      : description.match(/^.{65,160}?[.!?](?=\s)/s)?.[0] || description.slice(0, 138).replace(/\s+\S*$/, "") + "…";
+    return `<section class="detail-about" aria-label="About this movie">
+      <p class="detail-description"><span>${esc(preview)}</span>
+        <button class="read-more" type="button" aria-expanded="false" aria-controls="detail-extra">${description ? "More" : "More details"}</button>
+      </p>
+      <div id="detail-extra" hidden>
+        ${directors.length > 2 ? `<p>Directed by ${esc(directors.join(", "))}</p>` : ""}
+        ${title !== m.title ? `<p>Also listed as ${esc(m.title)}</p>` : ""}
+        ${m.genres?.length ? `<p>${esc(m.genres.join(" · "))}</p>` : ""}
+        ${current && m.editionInfo?.note ? `<p>${esc(m.editionInfo.note)}</p>` : ""}
+        <p>U.S. listings via <a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>${asOf ? " · " + esc(date(asOf)) : ""}</p>
+        <p><a href="${esc(rt)}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a>${checked ? " · Checked " + esc(date(checked + "T12:00:00")) : ""}</p>
+        ${m.yearSource === "Rotten Tomatoes" ? "<p>Release year from the matched Rotten Tomatoes scorecard.</p>" : ""}
+      </div>
+    </section>`;
   }
   function showDetails(m) {
     detailId = m.id;
     const row = library.get(m.id) || {};
     const current = moviesById.has(m.id);
     const title = displayTitle(m);
-    const meta = [m.year, m.minutes > 0 && runtime(m.minutes)].filter(Boolean).map(esc).join(" · ");
-    const genres = [m.rating, ...(m.genres || [])].filter(Boolean).map(esc).join(" · ");
+    const meta = [m.year, m.minutes > 0 && runtime(m.minutes), m.rating].filter(Boolean);
+    const directors = m.directors?.length ? m.directors : [m.rtScorecard?.director].filter(Boolean);
+    const byline = directors.length > 2 ? directors[0] + " +" + (directors.length - 1) : directors.join(" & ");
     const asOf = current ? catalog.offersUpdated || catalog.updated : row.asOf;
-    const rt = /^\/m\/[a-zA-Z0-9_-]+$/.test(m.rtPath)
-      ? "https://www.rottentomatoes.com" + m.rtPath
-      : "https://www.rottentomatoes.com/search?search=" + encodeURIComponent(m.title);
     const detailMeters = state.meter === "popcornmeter" ? ["popcornmeter", "tomatometer"] : meterGroups.both;
     const id = accoladeId(m);
+    const marks = {nominee: "laurels", winner: "trophy", "sight-sound": "eye", letterboxd: "letterboxd"};
     const honors = Array.from(accoladeLists)
       .filter(([key, list]) => list.films.has(id) && (key !== "nominee" || !accoladeLists.get("winner").films.has(id)))
-      .map(([, list]) => `<li>${esc(list.label)}</li>`).join("");
-    dialogBody.innerHTML = `<div data-id="${esc(m.id)}">
-      <div class="detail-layout">
-        <header class="detail-art">
-          ${posterTag(m, false)}
-          <div class="detail-heading"><h2>${esc(title)}</h2>${meta ? `<p class="detail-meta">${meta}</p>` : ""}</div>
-        </header>
-        <div class="detail-panel">
-          <h3 class="ratings-label">Rotten Tomatoes</h3>
-          <dl class="detail-ratings">${detailMeters.map(meter => detailRating(m, meter)).join("")}</dl>
-          ${viewingOptions(m, current)}
-          <div class="detail-actions">
-            <button type="button" class="primary-button" data-action="saved"></button>
-            <button type="button" class="secondary-button" data-action="seen"></button>
-          </div>
+      .map(([key, list]) => `<li class="${key}">${icon(marks[key])}${esc(list.label)}</li>`).join("");
+    dialogBody.innerHTML = `<div class="movie-details" data-id="${esc(m.id)}">
+      <header class="detail-header">
+        <div class="detail-art">${posterTag(m, false)}</div>
+        <div class="detail-heading">
+          <h2${title.length > 60 ? ' class="long-title"' : ""}>${esc(title)}</h2>
+          ${meta.length ? `<p class="detail-meta">${meta.map(part => `<span>${esc(part)}</span>`).join("")}</p>` : ""}
+          ${byline ? `<p class="detail-director">Directed by <strong>${esc(byline)}</strong></p>` : ""}
         </div>
+        <dl class="detail-ratings" aria-label="Rotten Tomatoes">${detailMeters.map(meter => detailRating(m, meter)).join("")}</dl>
+      </header>
+      ${movieAbout(m, title, directors, current, asOf)}
+      ${honors ? `<ul class="detail-accolades" aria-label="Accolades">${honors}</ul>` : ""}
+      ${viewingOptions(m, current)}
+      <div class="detail-actions">
+        <button type="button" class="primary-button" data-action="saved"></button>
+        <button type="button" class="secondary-button" data-action="seen"></button>
       </div>
-      <section class="detail-about">
-        ${honors ? `<ul class="detail-accolades" aria-label="Accolades">${honors}</ul>` : ""}
-        <h3>About this movie</h3>
-        ${title !== m.title ? `<p class="detail-genres">Also listed as ${esc(m.title)}</p>` : ""}
-        ${genres ? `<p class="detail-genres">${genres}</p>` : ""}
-        ${m.description ? `<p class="detail-description">${esc(m.description)}</p>` : ""}
-        ${current && m.editionInfo?.note ? `<p class="source-note">${esc(m.editionInfo.note)}</p>` : ""}
-        <p class="source-note">U.S. listings via <a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>${asOf ? " · " + esc(date(asOf)) : ""}.
-        ${m.yearSource === "Rotten Tomatoes" ? "Release year from the matched Rotten Tomatoes scorecard. " : ""}
-        <a href="${esc(rt)}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a></p>
-      </section></div>`;
+    </div>`;
+    const more = dialogBody.querySelector(".read-more");
+    const synopsis = more.previousElementSibling;
+    const excerpt = synopsis.textContent;
+    const moreLabel = more.textContent;
+    more.onclick = () => {
+      const extra = $("#detail-extra");
+      extra.hidden = !extra.hidden;
+      synopsis.textContent = extra.hidden ? excerpt : m.description;
+      more.textContent = extra.hidden ? moreLabel : "Less";
+      more.setAttribute("aria-expanded", String(!extra.hidden));
+    };
     updateDetailActions(row);
     showDialog(title);
   }
