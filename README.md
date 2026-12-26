@@ -34,7 +34,9 @@ Watchlist and seen history live in browser storage. The public site and the loca
 
 These snapshots are maintained separately from weekly availability. Film identifiers were checked against [Wikidata](https://www.wikidata.org/) and the catalog, including original titles, release years and directors for ambiguous matches.
 
-Run `python3 refresh_letterboxd.py` to refresh the Letterboxd snapshot. It checks the edition date and resolves each film’s Letterboxd slug to an IMDb title ID via Wikidata. Incomplete or ambiguous results leave the previous file in place. Review the changes to `data/accolades.js` before publishing.
+[Refresh Letterboxd Top 250](https://github.com/brendansudol/goodreels/actions/workflows/refresh-letterboxd.yml) runs Tuesdays at 18:43 UTC. It shares a deployment queue with the Monday catalog refresh and can run independently even if that refresh fails. The job checks that all three pages share one edition date and resolves each film’s Letterboxd slug to an IMDb title ID via Wikidata. A missing or ambiguous match, an incomplete list, a date regression, a future date or an edition over 14 days old fails the check and leaves the previous snapshot in place.
+
+The run summary shows the edition date and how many films entered or left the list. Changes to `data/accolades.js` are committed to `main` and checked against the public file on GitHub Pages. An unchanged list requires no new commit. To retry, use **Run workflow** on `main`. Run `python3 refresh_letterboxd.py` for a local check.
 
 ## Refresh the catalog
 

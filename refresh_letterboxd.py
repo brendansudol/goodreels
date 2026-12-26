@@ -4,7 +4,7 @@ import os
 import re
 import tempfile
 import time
-from datetime import datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -64,7 +64,7 @@ def imdb_ids(slugs):
     return sorted(ids)
 
 
-def refresh(path=FILE):
+def refresh(path=FILE, today=None):
     source = path.read_text(encoding="utf-8")
     if not source.startswith(PREFIX):
         raise ValueError("Unexpected accolades file format")
@@ -72,7 +72,13 @@ def refresh(path=FILE):
     stamp, slugs = selection(fetch_pages())
     if stamp < data["letterboxdDate"]:
         raise ValueError("Letterboxd returned an older list")
-    data["letterboxd"] = imdb_ids(slugs)
+    today = today or datetime.now(timezone.utc).date()
+    age = (today - date.fromisoformat(stamp)).days
+    if not 0 <= age <= 14:
+        raise ValueError(f"Letterboxd edition {stamp} is outside the last 14 days. Keeping the previous snapshot.")
+    previous = set(data["letterboxd"])
+    current = imdb_ids(slugs)
+    data["letterboxd"] = current
     data["letterboxdDate"] = stamp
     fields = []
     for key, value in data.items():
@@ -82,10 +88,17 @@ def refresh(path=FILE):
         else:
             body = json.dumps(value)
         fields.append(json.dumps(key) + ": " + body)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as out:
-        out.write(PREFIX + "{\n  " + ",\n  ".join(fields) + "\n};\n")
-    os.replace(out.name, path)
-    print(f"Checked 250 Letterboxd films for {stamp}.")
+    rendered = PREFIX + "{\n  " + ",\n  ".join(fields) + "\n};\n"
+    if rendered != source:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as out:
+            out.write(rendered)
+        os.replace(out.name, path)
+    summary = (f"Letterboxd Top 250 · {stamp} · {len(set(current) - previous)} added, "
+               f"{len(previous.difference(current))} removed.")
+    print(summary)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            print(summary, file=out)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,70 @@
+name: Refresh Letterboxd Top 250
+
+on:
+  schedule:
+    - cron: '43 18 * * 2'
+  workflow_dispatch:
+
+permissions: {}
+
+# Serialize writes to main and Pages builds with the weekly catalog workflow.
+concurrency:
+  group: weekly-catalog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      digest: ${{ steps.snapshot.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Check the current Letterboxd edition and resolve all 250 films
+        run: python3 -Bu refresh_letterboxd.py
+      - name: Validate the updated accolades
+        run: python3 -B -m unittest discover -s tests -p test_accolades.py
+      - name: Publish changed list membership or edition date to main
+        id: snapshot
+        run: |
+          git add -- data/accolades.js
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'Refresh the Letterboxd Top 250'
+            git push origin HEAD:main
+          fi
+          echo "digest=$(sha256sum data/accolades.js | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+    steps:
+      - name: Verify the public snapshot and rebuild Pages only if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.refresh.outputs.digest }}
+        run: |
+          for attempt in {1..20}; do
+            if curl --fail --silent --show-error --location --max-time 20 \
+                "https://bsudol.com/goodreels/data/accolades.js?revision=$EXPECTED&run=$GITHUB_RUN_ID&attempt=$attempt" -o accolades.js &&
+                echo "$EXPECTED  accolades.js" | sha256sum --check --status; then
+              echo "Verified the Letterboxd snapshot on GitHub Pages." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              # A push made with GITHUB_TOKEN does not trigger branch-based Pages builds.
+              gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+            fi
+            sleep 20
+          done
+          echo "::error::GitHub Pages did not serve the committed accolades file."
+          exit 1

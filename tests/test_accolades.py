@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,12 +47,46 @@ class Accolades(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lb.selection(invalid)
 
+    def working_copy(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "accolades.js"
+        data = snapshot(lb.FILE)
+        path.write_text(lb.FILE.read_text().replace(data["letterboxdDate"], "2026-12-21"), encoding="utf-8")
+        return path
+
     def test_failed_mapping_keeps_previous_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "accolades.js"
-            path.write_bytes(lb.FILE.read_bytes())
-            missing = {"results": {"bindings": []}}
-            with patch.object(lb, "fetch_pages", return_value=[page(0, 300, 31)]), \
-                 patch.object(lb, "read_json", return_value=missing), self.assertRaises(ValueError):
-                lb.refresh(path)
-            self.assertEqual(path.read_bytes(), lb.FILE.read_bytes())
+        path = self.working_copy()
+        before = path.read_bytes()
+        missing = {"results": {"bindings": []}}
+        with patch.object(lb, "fetch_pages", return_value=[page(0, 300, 28)]), \
+             patch.object(lb, "read_json", return_value=missing), self.assertRaisesRegex(ValueError, "Missing or ambiguous"):
+            lb.refresh(path, date(2026, 12, 29))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_older_stale_and_future_editions_stop_before_lookups(self):
+        path = self.working_copy()
+        before = path.read_bytes()
+        for day, today in [(20, date(2026, 12, 22)), (21, date(2027, 1, 5)), (31, date(2026, 12, 29))]:
+            with self.subTest(day=day), patch.object(lb, "fetch_pages", return_value=[page(0, 300, day)]), \
+                 patch.object(lb, "imdb_ids") as lookup, self.assertRaises(ValueError):
+                lb.refresh(path, today)
+            lookup.assert_not_called()
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_refresh_keeps_other_lists_and_repeated_check_is_a_noop(self):
+        path = self.working_copy()
+        summary = path.with_suffix(".md")
+        expected = snapshot(path)
+        expected["letterboxd"] = sorted(expected["letterboxd"][1:] + ["tt999999999"])
+        expected["letterboxdDate"] = "2026-12-28"
+        with patch.object(lb, "fetch_pages", return_value=[page(0, 300, 28)]), \
+             patch.object(lb, "imdb_ids", return_value=expected["letterboxd"]), \
+             patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(summary)}):
+            lb.refresh(path, date(2026, 12, 29))
+            self.assertEqual(snapshot(path), expected)
+            with patch.object(lb.os, "replace") as replace:
+                lb.refresh(path, date(2027, 1, 5))
+                replace.assert_not_called()
+        self.assertIn("1 added, 1 removed", summary.read_text())
+        self.assertIn("0 added, 0 removed", summary.read_text())
