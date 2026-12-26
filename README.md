@@ -15,11 +15,11 @@ The server uses the Python standard library. Keep its Terminal window open while
 
 ## Browse the shelf
 
-- Open **Filters** to choose **80% and up** or **90% and up** for the Tomatometer, the Popcornmeter, or both. **Both meters** requires each score to meet the selected minimum. The default minimums are 40 critic reviews and 50 audience ratings. **Any count** includes movies with a small or unknown count.
+- Open **Filters** and expand **Ratings** to choose **Critics** (Tomatometer), **Audience** (Popcornmeter), or **Both**. Pick **80%+** or **90%+**. With **Both**, each score must meet that minimum. The default minimums are 40 critic reviews and 50 audience ratings. Choose **Any** under a count to include movies with a small or unknown count.
 - Under **Accolades**, choose Best Picture nominees or winners, Sight and Sound, or the Letterboxd Top 250. With several selections, **Match any** includes films on at least one list and **Match all** requires every selection. Winners count as nominees. **Clear accolades** keeps the other filters in place.
-- **Full catalog** clears the search and filters, including the score and review minimums, and shows seen films and paid offers. To keep other filters while dropping just the score and count requirements, choose **No score filter** under **Score source**.
+- **Full catalog** clears the search and filters, including the score and review minimums, and shows seen films and paid offers. To keep other filters while dropping just the score and count requirements, choose **Any** under **Score source**.
 - Choose a release year and use the arrows to move between years with your filters in place. **Custom range** accepts a start year, an end year, or both.
-- Turn on **Include rentals and purchases** for digital store offers. Sort by **Most audience ratings** to see widely rated movies first. For a count such as 5,000+, Goodreels sorts using 5,000.
+- Turn on **Include rentals & purchases** for digital store offers. Sort by **Most audience ratings** to see widely rated movies first. For a count such as 5,000+, Goodreels sorts using 5,000.
 - In **Discover**, use a poster’s bookmark to add or remove the movie from your watchlist. Open the poster to see scores, review counts, and viewing options or to mark the movie as seen. **Unseen only** hides movies you have marked as seen.
 
 Watchlist and seen history live in browser storage. The public site and the local site each keep their own library in the browser profile you use.

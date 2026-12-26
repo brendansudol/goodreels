@@ -110,16 +110,47 @@
       </footer>
     </main>
     <dialog id="filters-dialog" aria-labelledby="filters-title">
-      <h2 id="filters-title">Filters</h2>
-      <button type="button" class="dialog-close" aria-label="Close filters"><i data-icon="close"></i></button>
-      <fieldset id="accolades" hidden>
-        <legend>Accolades</legend>
-        <div class="accolade-options">
-          <label><input type="checkbox" value="nominee">Best Picture nominee</label>
-          <label><input type="checkbox" value="winner">Best Picture winner</label>
-          <label><input type="checkbox" value="sight-sound">Sight and Sound</label>
-          <label><input type="checkbox" value="letterboxd">Letterboxd Top 250</label>
+      <div class="filter-heading">
+        <h2 id="filters-title">Filters</h2>
+        <button type="button" class="dialog-close" aria-label="Close filters"><i data-icon="close"></i></button>
+      </div>
+      <details name="filter-panel" id="ratings">
+        <summary class="filter-row">
+          <i data-icon="star"></i>Ratings
+          <span class="filter-value" id="ratings-summary"></span><i data-icon="chevron"></i>
+        </summary>
+        <fieldset id="score-source">
+          <legend>Score source</legend>
+          <div class="segments">
+            <label><input type="radio" name="meter" value="tomatometer" aria-label="Critics (Tomatometer)"><i data-icon="tomato"></i>Critics</label>
+            <label><input type="radio" name="meter" value="popcornmeter" aria-label="Audience (Popcornmeter)"><i data-icon="popcorn"></i>Audience</label>
+            <label><input type="radio" name="meter" value="both">Both</label>
+            <label><input type="radio" name="meter" value="any" aria-label="Any score">Any</label>
+          </div>
+        </fieldset>
+        <div class="score-limits">
+          <fieldset id="minimum-score">
+            <legend>Minimum score</legend>
+            <div class="segments">
+              <label><input type="radio" name="score" value="80">80%+</label>
+              <label><input type="radio" name="score" value="90">90%+</label>
+            </div>
+          </fieldset>
+          <fieldset data-count-for="tomatometer">
+            <legend>Critic reviews</legend>
+            <div class="segments"></div>
+          </fieldset>
+          <fieldset data-count-for="popcornmeter">
+            <legend>Audience ratings</legend>
+            <div class="segments"></div>
+          </fieldset>
         </div>
+      </details>
+      <details name="filter-panel" id="accolades" hidden>
+        <summary class="filter-row">
+          <i data-icon="laurels"></i>Accolades
+          <span class="filter-value" id="accolades-summary"></span><i data-icon="chevron"></i>
+        </summary>
         <div class="accolade-controls">
           <select id="accolade-match" aria-label="Match selected accolades" hidden>
             <option value="any">Match any</option>
@@ -127,38 +158,45 @@
           </select>
           <button type="button" class="text-action" id="reset-accolades" hidden>Clear</button>
         </div>
-      </fieldset>
+        <div class="accolade-options">
+          <label><input type="checkbox" value="nominee"><i data-icon="laurels"></i>Best Picture nominee<i data-icon="check"></i></label>
+          <label><input type="checkbox" value="winner"><i data-icon="trophy"></i>Best Picture winner<i data-icon="check"></i></label>
+          <label><input type="checkbox" value="sight-sound"><i data-icon="eye"></i>Sight &amp; Sound<i data-icon="check"></i></label>
+          <label><input type="checkbox" value="letterboxd"><i data-icon="letterboxd"></i>Letterboxd Top 250<i data-icon="check"></i></label>
+        </div>
+      </details>
       <div class="filter-fields">
-        <label>Score source<select id="score-source">
-          <option value="tomatometer">Tomatometer</option>
-          <option value="popcornmeter">Popcornmeter</option>
-          <option value="both">Both meters</option>
-          <option value="any">No score filter</option>
-        </select></label>
-        <label>Minimum score<select id="minimum-score">
-          <option value="80">80% and up</option><option value="90">90% and up</option>
-        </select></label>
-        <label>Minimum critic reviews<select id="review-count" data-count-for="tomatometer"></select></label>
-        <label>Minimum audience ratings<select data-count-for="popcornmeter"></select></label>
-        <label>Streaming service<select id="service"><option value="">All services</option></select></label>
-        <label>Genre<select id="genre"><option value="">All genres</option></select></label>
-        <label>Film length<select id="runtime" aria-label="Film length">
-                <option value="">Any runtime</option>
-                <option value="under90">Under 90 min</option>
-                <option value="under120">Under 2 hours</option>
-                <option value="under150">Under 2½ hours</option>
-                <option value="120plus">2 hours or more</option>
-                <option value="180plus">3 hours or more</option>
-              </select></label>
-        <label>Sort by<select id="filter-sort"></select></label>
+        <label class="filter-row"><i data-icon="screen"></i>Streaming
+          <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
+          <select id="service"><option value="">All services</option></select>
+        </label>
+        <label class="filter-row"><i data-icon="genre"></i>Genre
+          <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
+          <select id="genre"><option value="">All genres</option></select>
+        </label>
+        <label class="filter-row"><i data-icon="clock"></i>Film length
+          <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
+          <select id="runtime">
+            <option value="">Any length</option>
+            <option value="under90">Under 90 min</option>
+            <option value="under120">Under 2 hours</option>
+            <option value="under150">Under 2½ hours</option>
+            <option value="120plus">2 hours or more</option>
+            <option value="180plus">3 hours or more</option>
+          </select>
+        </label>
+        <label class="filter-row"><i data-icon="sort"></i>Sort by
+          <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
+          <select id="filter-sort"></select>
+        </label>
       </div>
       <div class="filter-options">
-        <label id="unseen-control"><input type="checkbox" id="unseen" checked>Unseen only</label>
-        <label class="paid-filter"><input type="checkbox" id="include-paid">Include rentals and purchases</label>
+        <label>Unseen only<input type="checkbox" role="switch" id="unseen" checked></label>
+        <label class="paid-filter">Include rentals &amp; purchases<input type="checkbox" role="switch" id="include-paid"></label>
       </div>
       <div class="filter-actions">
         <button type="button" class="text-action" id="full-catalog">Full catalog</button>
-        <button id="show-results" type="button" class="primary-button">Show movies</button>
+        <button id="show-results" type="button" class="primary-button"><span aria-live="polite">Show movies</span><i data-icon="arrow"></i></button>
       </div>
     </dialog>
     <dialog id="year-dialog" aria-labelledby="year-dialog-title">

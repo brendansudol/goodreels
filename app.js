@@ -49,6 +49,14 @@
     genre:
       '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     sort: '<path d="M4 6h16M4 12h11M4 18h6"/>',
+    star: '<path d="m12 2 3 6.5 7 1-5.1 4.9 1.3 7L12 18l-6.2 3.4 1.3-7L2 9.5l7-1Z"/>',
+    arrow: '<path d="M3 12h17m-7-7 7 7-7 7"/>',
+    laurels: ["", "translate(24 0) scale(-1 1)"].map((transform) =>
+      `<g transform="${transform}"><path d="M14 21C6.5 20.1 2.1 13.2 6.1 5" stroke-width="1.3"/>
+       <path fill="currentColor" stroke="none" d="M4.5 7.7C4 5 6.2 2.4 8.7 1.8 8.5 4.4 7 6.9 4.5 7.7ZM4.1 11C1.6 9.8.8 7.8 1.5 5.1c2 1.4 3 3.6 2.6 5.9Zm.1 1.1C4.2 9.6 6 8.1 8.1 7.5c-.3 2.2-1.5 4-3.9 4.6Zm.7 3.4c-2.6-.2-4.2-2.2-4.6-4.8 2.4.9 4.2 2.3 4.6 4.8Zm1.3 1.7c-1.2-2.2-.5-4.5 1.4-6.3 1.1 2.5.5 4.5-1.4 6.3ZM9 19.4C6.1 20.5 3.7 19 2.4 17c2.2-.2 4.9.3 6.6 2.4Zm1.3.2c-2.1-1.3-2.4-3.3-1.6-5.4 1.8 1.5 2.5 3.2 1.6 5.4Z"/></g>`
+    ).join(""),
+    trophy: '<path d="M6.4 3.5h11.2v4.1c0 4.3-2.5 7.2-5.6 7.2S6.4 11.9 6.4 7.6ZM6.4 5H2.3c0 4.3 1.2 6.4 5.2 6.6M17.6 5h4.1c0 4.3-1.2 6.4-5.2 6.6M12 14.8v3.6m-3 0h6m-8.3 2.7h10.6"/>',
+    letterboxd: '<g stroke="none"><circle cx="4.7" cy="12" r="4.7" fill="#ff8517"/><circle cx="19.3" cy="12" r="4.7" fill="#49ace4"/><circle cx="12" cy="12" r="4.7" fill="#00be68"/><path d="M8.35 9.04a4.7 4.7 0 0 1 0 5.92 4.7 4.7 0 0 1 0-5.92m7.3 0a4.7 4.7 0 0 1 0 5.92 4.7 4.7 0 0 1 0-5.92" fill="white"/></g>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
     back: '<path d="m15 5-7 7 7 7"/>',
     forward: '<path d="m9 5 7 7-7 7"/>',
@@ -449,28 +457,42 @@
       render();
     };
   }
+  function ratingsSummary() {
+    if (state.meter === "any") return "Any";
+    const source = state.meter === "both" ? "Both" : meters[state.meter].group;
+    const parts = [source, `${state.score}%+`];
+    for (const key of meterGroups[state.meter]) {
+      const min = state.minCounts[key];
+      if (min) parts.push(`${fmt(min)}+ ${key === "tomatometer" ? "reviews" : "ratings"}`);
+    }
+    return parts.join(" · ");
+  }
   function renderDiscoverFilters() {
     for (const input of accoladeInputs) input.checked = state.accolades.includes(input.value);
     $("#accolade-match").hidden = state.accolades.length < 2;
     $("#accolade-match").value = state.matchAll ? "all" : "any";
     $("#reset-accolades").hidden = !state.accolades.length;
     $("#active-accolades").hidden = !state.accolades.length;
-    $("#active-accolades span").textContent = state.accolades
-      .map((key) => accoladeLists.get(key).label).join(state.matchAll ? " and " : " or ");
-    $("#score-source").value = state.meter;
-    $("#minimum-score").parentElement.hidden = state.meter === "any";
-    $("#minimum-score").value = String(state.score);
-    $("#filter-sort").value = state.sort;
-    $("#show-results").textContent = "Show " + $("#movie-count").textContent;
+    const honors = state.accolades.map((key) => accoladeLists.get(key).label);
+    $("#active-accolades span").textContent = honors.join(state.matchAll ? " and " : " or ");
+    $("#accolades-summary").textContent = honors.length > 1 ? `${honors.length} selected` : honors[0] || "Any";
+    $("#ratings-summary").textContent = ratingsSummary();
+    $(".score-limits").hidden = state.meter === "any";
+    for (const radio of document.querySelectorAll("#ratings input")) {
+      radio.checked = radio.value === String(state.minCounts[radio.name] ?? state[radio.name]);
+    }
     for (const picker of document.querySelectorAll("[data-count-for]")) {
-      const key = picker.dataset.countFor;
-      picker.parentElement.hidden = !meterGroups[state.meter].includes(key);
-      picker.value = String(state.minCounts[key]);
+      picker.hidden = !meterGroups[state.meter].includes(picker.dataset.countFor);
     }
     for (const option of $("#service").options) {
       if (option.dataset.store)
         option.hidden = option.disabled = !state.includePaid;
     }
+    $("#filter-sort").value = state.sort;
+    for (const select of document.querySelectorAll(".filter-fields select")) {
+      select.parentElement.querySelector(".filter-value").textContent = select.selectedOptions[0].text;
+    }
+    $("#show-results span").textContent = "Show " + $("#movie-count").textContent;
   }
   function render() {
     const discover = state.view === "discover";
@@ -722,6 +744,13 @@
     }
   });
   $("#open-filters").onclick = () => filtersDialog.showModal();
+  filtersDialog.addEventListener("cancel", (event) => {
+    const section = filtersDialog.querySelector("details[open]");
+    if (!section) return;
+    event.preventDefault();
+    section.open = false;
+    section.querySelector("summary").focus();
+  });
   $("#show-results").onclick = () => filtersDialog.close();
   $("#full-catalog").onclick = () => {
     switchView("discover", new URLSearchParams({ meter: "any", paid: "1", unseen: "0" }));
@@ -802,8 +831,10 @@
   for (const picker of document.querySelectorAll("[data-count-for]")) {
     const key = picker.dataset.countFor;
     const meter = meters[key];
-    picker.replaceChildren(...meter.cutoffs.map((n) => new Option(n ? `${fmt(n)}+ ${meter.unit}` : "Any count", String(n))));
-    picker.onchange = () => setMinCount([key], Number(picker.value));
+    picker.querySelector(".segments").innerHTML = meter.cutoffs.map((n) =>
+      `<label><input type="radio" name="${key}" value="${n}">${n ? fmt(n) + "+" : "Any"}</label>`
+    ).join("");
+    picker.onchange = (event) => setMinCount([key], Number(event.target.value));
   }
   $("#unseen").onchange = (event) => {
     state.unseen = event.target.checked;
@@ -1000,10 +1031,10 @@
   );
   function catalogInfo() {
     detailId = null;
-    const scoreTotals = state.meter === "any" ? [] : Array.from($("#minimum-score").options, (option) => {
+    const scoreTotals = state.meter === "any" ? [] : Array.from(document.querySelectorAll("#minimum-score input"), (option) => {
       const minimum = Number(option.value);
       const count = catalog.movies.filter((movie) => meetsMinimumScore(movie, minimum)).length;
-      return `<dt>${meterLabel()} · ${esc(option.label)}</dt><dd>${fmt(count)} movies</dd>`;
+      return `<dt>${meterLabel()} · ${minimum}% and up</dt><dd>${fmt(count)} movies</dd>`;
     });
     dialogBody.innerHTML = `<div class="info-body"><h2>About the catalog</h2>
       <dl>
