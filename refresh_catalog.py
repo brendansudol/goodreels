@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from audience_catalog import MIN_SCORE, has_qualifying_score, identities, rated_movies, read_json
+from audience_catalog import (MIN_SCORE, JustWatchPaused, has_qualifying_score, identities,
+                              justwatch_session, rated_movies, read_json)
 from audit_store_products import lookup_products
 from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
                            apply_scorecard, confirmed, film_paths, missing_qualifying_count, offer_product,
@@ -253,6 +254,9 @@ def discovery_groups(year=None, checkpoint=None):
     if checkpoint is not None and load_stage(checkpoint, "verified"):
         yield from verified_groups(checkpoint)
         return
+    coverage = previous_snapshot().get("coverage") or {}
+    estimates = {int(y): stats["offered"] for y, stats in coverage.get("years", {}).items()}
+
     def current_detail(node_id):
         return next((node for node in detail_batch([node_id]) if node["id"] == node_id), None)
 
@@ -262,7 +266,8 @@ def discovery_groups(year=None, checkpoint=None):
             # cached pages and catches equal-rank titles that straddled them.
             return fetch_page(*args, **kwargs, size=100 - attempt)
         return inventory_batches(read_page if attempt else fetch_page, lo, hi, PACKAGES,
-                                 confirm_moved=current_detail, check_parents=False)
+                                 confirm_moved=current_detail, check_parents=False,
+                                 estimates=None if attempt else estimates)
 
     seen = set()
     for nodes in reconciled_year_groups(scan, lambda scopes: year_range_counts(graphql, PACKAGES, scopes), checkpoint):
@@ -273,7 +278,6 @@ def discovery_groups(year=None, checkpoint=None):
     dated_details = {}
 
     def prior_undated_details(found):
-        coverage = previous_snapshot().get("coverage", {})
         prior = set(coverage.get("undatedListingIds", [])) | set(coverage.get("detailOnlyDatedIds", []))
         for ids in batches(sorted(prior - seen - found), 15):
             for node in detail_batch(ids):
@@ -648,7 +652,22 @@ def prepare_offers(checkpoint, id_map, previous):
     return matched
 
 
-def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=False):
+def check_availability(checkpoint, id_map, previous, budget_minutes):
+    with justwatch_session(load_stage(checkpoint, "pacing"), budget_minutes) as pace:
+        try:
+            return prepare_offers(checkpoint, id_map, previous)
+        finally:
+            save_stage(checkpoint, "pacing", pace.snapshot())
+            summary = (f"JustWatch in this job — {pace.requests:,} requests, {pace.throttles:,} HTTP 429s, "
+                       f"{pace.backoff / 60:.1f} minutes in backoff, final spacing {pace.interval}s.")
+            print(summary, flush=True)
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                    print(summary, file=out)
+                    print(file=out)
+
+
+def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=False, offer_budget_minutes=None):
     catalog = {}
     snapshot = previous_snapshot()
     previous = snapshot.get("movies", [])
@@ -665,7 +684,7 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
     else:
         scope = [snapshot.get("updated"), PACKAGES, OFFER_VARIABLES, QUERY]
         with offer_checkpoint(ROOT / "data" / ".refresh-offers.sqlite3", scope) as checkpoint:
-            matched = prepare_offers(checkpoint, id_map, previous)
+            matched = check_availability(checkpoint, id_map, previous, offer_budget_minutes)
             if prepare_only:
                 return
             catalog, editions, offers_updated = matched["catalog"], matched["editions"], matched["checked"]
@@ -701,20 +720,23 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
             report_shelf_changes(previous, catalog, out)
 
 
-def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None, prepare_only=False):
+def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None, prepare_only=False,
+         offer_budget_minutes=None):
     # The launcher and command line can refresh the same snapshot.
     with (ROOT / "data" / ".refresh.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("A Goodreels refresh is already running.")
-        refresh(scores_only, scorecard_limit, discovery_year, prepare_only)
+        refresh(scores_only, scorecard_limit, discovery_year, prepare_only, offer_budget_minutes)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scores-only", action="store_true", help="Keep the catalog and US offers, and refresh RT scorecards.")
     parser.add_argument("--prepare-offers", action="store_true", help="Checkpoint verified availability without publishing.")
+    parser.add_argument("--offer-budget-minutes", type=int, metavar="N",
+                        help="Checkpoint and exit 75 before a JustWatch request would start past this budget.")
     parser.add_argument("--scorecard-limit", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help="Maximum film-page requests this pass (default %(default)s).")
     parser.add_argument("--discovery-year", type=int, metavar="YYYY",
@@ -722,12 +744,17 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.prepare_offers and (args.scores_only or args.discovery_year is not None):
         parser.error("--prepare-offers requires a full availability scan")
+    if args.offer_budget_minutes is not None and (args.scores_only or args.offer_budget_minutes < 1):
+        parser.error("--offer-budget-minutes requires a positive budget and a full availability scan")
     if args.discovery_year is not None and (args.scores_only or not 1870 <= args.discovery_year <= datetime.now(timezone.utc).year):
         parser.error("--discovery-year requires a full refresh and a release year from 1870 through the current year")
     if args.scorecard_limit < 0:
         parser.error("--scorecard-limit must be zero or greater")
     try:
-        main(args.scores_only, args.scorecard_limit, args.discovery_year, args.prepare_offers)
+        main(args.scores_only, args.scorecard_limit, args.discovery_year, args.prepare_offers, args.offer_budget_minutes)
+    except JustWatchPaused as error:
+        print(f"Availability paused. {error} Saved progress. The previous catalog stays live.", file=sys.stderr)
+        sys.exit(75)
     except HTTPError as error:
         sys.exit(f"Refresh failed for {error.url}: {error}. Your previous catalog is still available.")
     except (ValueError, OSError, KeyError, TypeError) as error:

@@ -53,11 +53,13 @@ class OfferedInventoryTests(unittest.TestCase):
                 clock.now.return_value = start
                 with offer_checkpoint(path, "same") as db:
                     save_stage(db, "verified", {"dated": 1})
+                    save_stage(db, "pacing", {"retry_at": end.timestamp() + 90})
                     with db:
                         db.execute("INSERT INTO ranges VALUES (1,9999,1,NULL)")
                 clock.now.return_value = end
                 with offer_checkpoint(path, scope) as db:
                     self.assertIsNone(load_stage(db, "verified"))
+                    self.assertEqual(load_stage(db, "pacing")["retry_at"], end.timestamp() + 90)
                     self.assertEqual(db.execute("SELECT count(*) FROM ranges").fetchone()[0], 0)
 
     def test_small_neighboring_years_share_a_page_and_keep_unscored_rows(self):
@@ -76,6 +78,23 @@ class OfferedInventoryTests(unittest.TestCase):
                 return page([], expected=3)
             return page([("a", 2020), ("b", 2020)] if low == 2020 else [("c", 2021)])
         self.assertEqual([len(nodes) for _, _, nodes in inventory_batches(fetch, 2020, 2021, ["nfx"], 2)], [2, 1])
+
+    def test_prior_counts_skip_large_probes_but_cover_new_old_and_growing_ranges(self):
+        calls = []
+        def fetch(scores, packages, genre_filter):
+            bounds = tuple(genre_filter["releaseYear"].values())
+            calls.append(bounds)
+            rows = [("old", 1902), ("new", 2010), ("future", 2040), ("another", 2040)]
+            return page([(key, year) for key, year in rows if bounds[0] <= year <= bounds[1]])
+
+        # The first half has shrunk. The second half was empty and now needs splitting.
+        groups = list(inventory_batches(fetch, 1900, 2099, ["nfx"], window=2, check_parents=False,
+                                        estimates={1940: 2, 1980: 1}))
+        self.assertNotIn((1900, 2099), calls)
+        self.assertIn((2000, 2099), calls)
+        self.assertEqual([node["id"] for _, _, group in groups for node in group],
+                         ["old", "new", "future", "another"])
+        self.assertEqual([y for lo, hi, _ in groups for y in range(lo, hi + 1)], list(range(1900, 2100)))
 
     def test_source_total_can_change_during_a_long_scan(self):
         totals = iter([3, 4])

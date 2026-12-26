@@ -11,28 +11,34 @@ concurrency:
   group: weekly-catalog
   cancel-in-progress: false
 
+env:
+  RT_PATHS: |
+    data/.rt-imdb.json.gz
+    data/.rt-paths.gz
+    data/.rt-scorecards.sqlite3
+    data/.rt-title-search.sqlite3
+  OFFER_PATHS: |
+    data/.refresh-offers.sqlite3
+    data/.rt-imdb.json.gz
+
 jobs:
-  refresh:
+  availability:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Allow a slower JustWatch scan, reconciliation and the scorecard pass.
-    timeout-minutes: 300
+    timeout-minutes: 250
     permissions:
-      contents: write
-    env:
-      RT_PATHS: |
-        data/.rt-imdb.json.gz
-        data/.rt-paths.gz
-        data/.rt-scorecards.sqlite3
-        data/.rt-title-search.sqlite3
+      contents: read
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+      progress: ${{ steps.progress.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v6
+        id: checkout
         with:
           ref: main
       - name: Test catalog refresh
         run: python3 -B -m unittest discover -s tests
       - name: Restore score and search caches
-        id: sources
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.RT_PATHS }}
@@ -42,21 +48,61 @@ jobs:
         id: progress
         uses: actions/cache/restore@v5
         with:
-          path: data/.refresh-offers.sqlite3
-          key: offers-v1-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: offers-v1-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-
-      - name: Verify U.S. availability across all years
+          path: ${{ env.OFFER_PATHS }}
+          key: offers-v2-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: offers-v2-${{ hashFiles('data/catalog.js', 'data/*.json', '*.py') }}-
+      - name: Scan U.S. availability across all years
         id: offers
-        run: python3 -u refresh_catalog.py --prepare-offers
+        run: |
+          python3 -u refresh_catalog.py --prepare-offers --offer-budget-minutes 200 || {
+            status=$?
+            if [ "$status" -ne 75 ]; then exit "$status"; fi
+            echo "The refresh job will resume the interrupted scan." >> "$GITHUB_STEP_SUMMARY"
+          }
       - name: Save completed availability ranges even after a source failure
         if: ${{ !cancelled() && (steps.offers.outcome == 'success' || steps.offers.outcome == 'failure') }}
         uses: actions/cache/save@v5
         with:
-          path: data/.refresh-offers.sqlite3
+          path: ${{ env.OFFER_PATHS }}
           key: ${{ steps.progress.outputs.cache-primary-key }}
-      - name: Refresh scores and review counts
+
+  refresh:
+    needs: availability
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.availability.outputs.commit }}
+      - name: Restore score and search caches
+        id: sources
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.RT_PATHS }}
+          key: rt-sources-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rt-sources-v1-
+      - name: Restore this scan and its JustWatch cooldown
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OFFER_PATHS }}
+          key: ${{ needs.availability.outputs.progress }}-finish-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ needs.availability.outputs.progress }}-finish-
+            ${{ needs.availability.outputs.progress }}
+          fail-on-cache-miss: true
+      - name: Require the availability checkpoint
+        run: test -s data/.refresh-offers.sqlite3
+      - name: Finish availability checks and refresh scores and review counts
         id: scores
-        run: python3 -u refresh_catalog.py --scorecard-limit 1500
+        run: python3 -u refresh_catalog.py --offer-budget-minutes 240 --scorecard-limit 1500
+      - name: Keep additional progress for a retry
+        if: ${{ failure() && steps.scores.outcome == 'failure' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.OFFER_PATHS }}
+          key: ${{ needs.availability.outputs.progress }}-finish-${{ github.run_attempt }}
       - name: Save completed score and search checks
         if: ${{ !cancelled() && (steps.scores.outcome == 'success' || steps.scores.outcome == 'failure') }}
         uses: actions/cache/save@v5

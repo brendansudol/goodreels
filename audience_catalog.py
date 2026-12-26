@@ -8,6 +8,7 @@ import tempfile
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from http.client import IncompleteRead
 from pathlib import Path
@@ -22,9 +23,71 @@ AGENT = "Goodreels/1.0 (local streaming movie guide)"
 MIN_SCORE = 80
 JUSTWATCH_HOST = "apis.justwatch.com"
 JUSTWATCH_BACKOFF = (60, 120, 240, 480, 900)
-_request_interval = {JUSTWATCH_HOST: 2.25, "www.rottentomatoes.com": 0.5}
+_request_interval = {"www.rottentomatoes.com": 0.5}
 _next_request = defaultdict(float)
 _request_lock = Lock()
+
+
+class JustWatchPaused(Exception):
+    """Resume the weekly scan from its checkpoint in the next job."""
+
+
+class JustWatchPacing:
+    """One serial allowance for all JustWatch browse, search and detail requests."""
+
+    def __init__(self, saved=None, budget_minutes=None):
+        saved = saved or {}
+        self.interval = saved.get("interval", 3)
+        self.clean = saved.get("clean", 0)
+        self.next_start = 0
+        self.retry_at = 0
+        if saved.get("retry_at"):
+            # A monotonic timestamp is only meaningful on the original runner.
+            self.retry_at = time.monotonic() + max(0, saved["retry_at"] - time.time())
+        self.deadline = None if budget_minutes is None else time.monotonic() + 60 * budget_minutes
+        self.requests = self.throttles = self.backoff = 0
+
+    def reserve(self, now):
+        start = max(now, self.next_start, self.retry_at)
+        if self.deadline is not None and start >= self.deadline:
+            raise JustWatchPaused("The next JustWatch request exceeds this job's time budget.")
+        if start > now:
+            if self.retry_at > now:
+                self.backoff += self.retry_at - now
+            return start - now
+        self.requests += 1
+        self.next_start = now + self.interval
+        return 0
+
+    def throttle(self, delay):
+        self.throttles += 1
+        self.clean = 0
+        self.interval = min(10, self.interval + 2)
+        self.retry_at = max(self.retry_at, time.monotonic() + delay)
+
+    def success(self):
+        self.clean += 1
+        if self.clean >= 30:
+            self.interval = max(3, self.interval - 1)
+            self.clean = 0
+
+    def snapshot(self):
+        remaining = max(0, max(self.next_start, self.retry_at) - time.monotonic())
+        return {"interval": self.interval, "clean": self.clean, "retry_at": time.time() + remaining}
+
+
+_justwatch = JustWatchPacing()
+
+
+@contextmanager
+def justwatch_session(saved=None, budget_minutes=None):
+    global _justwatch
+    previous = _justwatch
+    _justwatch = JustWatchPacing(saved, budget_minutes)
+    try:
+        yield _justwatch
+    finally:
+        _justwatch = previous
 
 
 def wait_for_source(host):
@@ -32,9 +95,13 @@ def wait_for_source(host):
     while True:
         with _request_lock:
             now = time.monotonic()
-            delay = _next_request[host] - now
+            if host == JUSTWATCH_HOST:
+                delay = _justwatch.reserve(now)
+            else:
+                delay = _next_request[host] - now
+                if delay <= 0:
+                    _next_request[host] = now + _request_interval.get(host, 0)
             if delay <= 0:
-                _next_request[host] = now + _request_interval.get(host, 0)
                 return
         time.sleep(delay)
 
@@ -72,13 +139,17 @@ def read_json(url, body=None):
                 data = response.read()
                 if response.headers.get("Content-Encoding") == "gzip":
                     data = gzip.decompress(data)
-            return json.loads(data)
+            result = json.loads(data)
+            if host == JUSTWATCH_HOST:
+                with _request_lock:
+                    _justwatch.success()
+            return result
         except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError,
                 gzip.BadGzipFile, EOFError, IncompleteRead) as exc:
             if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
                 raise
             throttled = host == JUSTWATCH_HOST and isinstance(exc, HTTPError) and exc.code == 429
-            if attempt >= (len(JUSTWATCH_BACKOFF) if throttled else 3):
+            if not throttled and attempt >= 3:
                 if isinstance(exc, (URLError, TimeoutError)):
                     raise
                 raise InvalidSourceResponse(f"{url} returned unreadable JSON after {attempt + 1} attempts: {exc}") from exc
@@ -86,12 +157,17 @@ def read_json(url, body=None):
             pace = ""
             with _request_lock:
                 if throttled:
-                    # Repeatedly returning to full speed after a pause can exhaust
-                    # the next window. Keep the slower pace for this refresh.
-                    _request_interval[host] = min(4, _request_interval[host] + 1)
-                    delay = max(delay, JUSTWATCH_BACKOFF[attempt])
-                    pace = f" Spacing subsequent requests at least {_request_interval[host]:g}s apart."
-                _next_request[host] = max(_next_request[host], time.monotonic() + delay)
+                    delay = max(delay, JUSTWATCH_BACKOFF[min(attempt, len(JUSTWATCH_BACKOFF) - 1)])
+                    _justwatch.throttle(delay)
+                    if attempt >= len(JUSTWATCH_BACKOFF):
+                        if _justwatch.deadline is not None:
+                            raise JustWatchPaused(f"JustWatch is still throttling. Wait at least {delay:.0f}s.") from exc
+                        raise
+                    pace = f" Spacing subsequent requests at least {_justwatch.interval:g}s apart."
+                elif host == JUSTWATCH_HOST:
+                    _justwatch.retry_at = max(_justwatch.retry_at, time.monotonic() + delay)
+                else:
+                    _next_request[host] = max(_next_request[host], time.monotonic() + delay)
             print(f"{host}: {exc}. Retrying in {delay:.0f}s.{pace}", flush=True)
             attempt += 1
 

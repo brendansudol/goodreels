@@ -80,7 +80,18 @@ def _single_year(fetch_page, year_scope, expected, packages, window, rows):
     return rows
 
 
-def inventory_batches(fetch_page, first_year, last_year, packages=None, window=1800, confirm_moved=None, check_parents=True):
+def _planned_ranges(lo, hi, window, estimates):
+    """Skip oversized parent probes, never years. Each leaf still gets a live count."""
+    if estimates and lo < hi and sum(n for y, n in estimates.items() if lo <= y <= hi) > window:
+        middle = (lo + hi) // 2
+        yield from _planned_ranges(lo, middle, window, estimates)
+        yield from _planned_ranges(middle + 1, hi, window, estimates)
+    else:
+        yield lo, hi
+
+
+def inventory_batches(fetch_page, first_year, last_year, packages=None, window=1800, confirm_moved=None,
+                      check_parents=True, estimates=None):
     """Yield (first year, last year, list of full nodes) from verified release-year partitions.
 
     fetch_page has the refresh_catalog.fetch_page signature. Passing None as
@@ -107,17 +118,19 @@ def inventory_batches(fetch_page, first_year, last_year, packages=None, window=1
             verified_moves[node["id"]] = checked
         return verified_moves[node["id"]]
 
-    for lo, hi, nodes in _year_partitions(fetch_page, first_year, last_year, packages, window, resolve, check_parents):
-        unique = []
-        for node in nodes:
-            if node["id"] in seen:
-                current = verified_moves.get(node["id"])
-                if current and seen[node["id"]] == current["content"]["originalReleaseYear"]:
-                    continue
-                raise IncompleteInventory(f"JustWatch listing {node['id']} moved between year partitions")
-            seen[node["id"]] = node["content"]["originalReleaseYear"]
-            unique.append(node)
-        yield lo, hi, unique
+    ranges = _planned_ranges(first_year, last_year, window, None if check_parents else estimates)
+    for start, end in ranges:
+        for lo, hi, nodes in _year_partitions(fetch_page, start, end, packages, window, resolve, check_parents):
+            unique = []
+            for node in nodes:
+                if node["id"] in seen:
+                    current = verified_moves.get(node["id"])
+                    if current and seen[node["id"]] == current["content"]["originalReleaseYear"]:
+                        continue
+                    raise IncompleteInventory(f"JustWatch listing {node['id']} moved between year partitions")
+                seen[node["id"]] = node["content"]["originalReleaseYear"]
+                unique.append(node)
+            yield lo, hi, unique
 
 
 def _year_partitions(fetch_page, first_year, last_year, packages, window, resolve, check_parents):
@@ -199,10 +212,14 @@ def offer_checkpoint(path, scope):
         info = load_stage(db, "input")
         if (not info or info["key"] != key or
                 not timedelta(0) <= now - datetime.fromisoformat(info["started"]) < timedelta(hours=6)):
+            # A server-directed wait can outlive the inventory it applied to.
+            pacing = load_stage(db, "pacing")
             with db:
                 db.execute("DELETE FROM stages")
                 db.execute("DELETE FROM ranges")
                 save_stage(db, "input", {"key": key, "started": now.isoformat()})
+                if pacing and pacing["retry_at"] > now.timestamp():
+                    save_stage(db, "pacing", pacing)
         yield db
 
 

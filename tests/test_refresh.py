@@ -147,7 +147,7 @@ class Scores(unittest.TestCase):
 
         failures = [HTTPError(url, 429, "Too many requests", headers, io.BytesIO())
                     for headers in ({}, {"Retry-After": "150"}, {}, {})]
-        with patch.dict(audience._next_request, clear=True), patch.dict(audience._request_interval), \
+        with audience.justwatch_session() as pace, \
              patch.object(audience, "time") as clock, patch.object(audience, "urlopen") as get:
             clock.monotonic.side_effect = lambda: now
             clock.sleep.side_effect = sleep
@@ -155,14 +155,15 @@ class Scores(unittest.TestCase):
             refresh.fetch_page(None)
             self.assertEqual(refresh.fetch_page(None, after="cursor")["totalCount"], 5)
             refresh.fetch_page(None, after="next")
-            self.assertEqual(waits, [2.25, 60, 150, 240, 480, 4])
+            self.assertEqual(waits, [3, 60, 150, 240, 480, 10])
+            self.assertEqual((pace.requests, pace.throttles, pace.backoff), (7, 4, 930))
             self.assertEqual(get.call_args_list[1:6], [get.call_args_list[1]] * 5)
             self.assertEqual(audience._request_interval["www.rottentomatoes.com"], 0.5)
 
     def test_persistent_justwatch_throttle_stops_before_the_next_batch(self):
         url = "https://apis.justwatch.com/graphql"
         ratings = {str(i): {"title": str(i), "score": 95} for i in range(25)}
-        with patch.dict(audience._next_request, clear=True), patch.dict(audience._request_interval), \
+        with audience.justwatch_session(), \
              patch.object(audience, "wait_for_source"), patch.object(audience, "urlopen") as get:
             get.side_effect = [HTTPError(url, 429, "Too many requests", {}, io.BytesIO()) for _ in range(6)]
             with self.assertRaises(HTTPError) as failure:
@@ -171,9 +172,73 @@ class Scores(unittest.TestCase):
             self.assertEqual(get.call_count, 6)
             self.assertEqual(get.call_args_list, [get.call_args_list[0]] * 6)
 
+    def test_pacing_recovers_gradually_only_after_clean_runs(self):
+        pace = audience.JustWatchPacing()
+        pace.throttle(60)
+        for _ in range(29):
+            pace.success()
+        self.assertEqual(pace.interval, 5)
+        pace.throttle(60)
+        pace.success()
+        self.assertEqual(pace.interval, 7)
+        for _ in range(29):
+            pace.success()
+        self.assertEqual(pace.interval, 6)
+        for _ in range(300):
+            pace.success()
+        self.assertEqual(pace.interval, 3)
+
+    def test_justwatch_budget_preserves_retry_after_across_runners_and_prevents_publication(self):
+        url = "https://apis.justwatch.com/graphql"
+        error = HTTPError(url, 429, "Too many requests", {"Retry-After": "150"}, io.BytesIO())
+        page = io.BytesIO(b'{"data":{"popularTitles":{"totalCount":5}}}')
+        page.headers = {}
+        def check_page(*args):
+            return refresh.fetch_page(None)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(refresh, "ROOT", Path(directory)), \
+             patch.object(refresh, "identities", return_value={}), patch.object(refresh, "save") as publish, \
+             patch.object(refresh, "prepare_offers", side_effect=check_page), \
+             patch.object(audience, "time") as clock, patch.object(audience, "urlopen", side_effect=[error, page]) as get, \
+             patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}):
+            (refresh.ROOT / "data").mkdir()
+            clock.time.return_value = 1000
+            clock.monotonic.return_value = 700
+            with self.assertRaises(refresh.JustWatchPaused):
+                refresh.main(offer_budget_minutes=1)
+            clock.sleep.assert_not_called()
+            self.assertEqual(get.call_count, 1)
+            # The second runner starts 40 seconds later with a different monotonic clock.
+            clock.time.return_value = 1040
+            clock.monotonic.return_value = 10
+            def advance(seconds):
+                clock.monotonic.return_value += seconds
+                clock.time.return_value += seconds
+            clock.sleep.side_effect = advance
+            refresh.main(prepare_only=True, offer_budget_minutes=2)
+            clock.sleep.assert_called_once_with(110)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_args_list[0].args[0].data, get.call_args_list[1].args[0].data)
+            publish.assert_not_called()
+
+    def test_exhausted_retries_keep_the_last_cooldown_for_the_continuation(self):
+        url = "https://apis.justwatch.com/graphql"
+        errors = [HTTPError(url, 429, "Slow down", {}, io.BytesIO()) for _ in range(6)]
+        errors[-1].headers["Retry-After"] = "1800"
+        with patch.object(audience, "time") as clock, patch.object(audience, "urlopen", side_effect=errors) as get, \
+             patch.object(audience, "wait_for_source"):
+            clock.time.return_value = 1000
+            clock.monotonic.return_value = 200
+            with audience.justwatch_session(budget_minutes=200) as pace:
+                with self.assertRaises(refresh.JustWatchPaused):
+                    audience.read_json(url)
+                self.assertEqual(get.call_count, 6)
+                self.assertEqual(pace.snapshot()["retry_at"], 2800)
+                self.assertEqual(pace.interval, 10)
+
     def test_extra_attempts_are_specific_to_justwatch_rate_limits(self):
         for url, code in [("https://apis.justwatch.com/graphql", 503), (audience.RT, 429)]:
-            with self.subTest(url=url, code=code), patch.dict(audience._next_request, clear=True), \
+            with self.subTest(url=url, code=code), audience.justwatch_session(), patch.dict(audience._next_request, clear=True), \
                  patch.object(audience, "wait_for_source"), patch.object(audience, "urlopen") as get:
                 get.side_effect = [HTTPError(url, code, "Unavailable", {}, io.BytesIO()) for _ in range(4)]
                 with self.assertRaises(HTTPError):
