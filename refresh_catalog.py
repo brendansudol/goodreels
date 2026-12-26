@@ -7,7 +7,7 @@ import re
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -15,7 +15,7 @@ from audience_catalog import (MIN_SCORE, JustWatchPaused, has_qualifying_score, 
                               justwatch_session, rated_movies, read_json)
 from audit_store_products import lookup_products
 from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
-                           apply_scorecard, confirmed, film_paths, missing_qualifying_count, offer_product,
+                           apply_scorecard, confirmed, default_streaming_movie, film_paths, missing_qualifying_count, offer_product,
                            rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection)
 from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
                              offer_checkpoint, load_stage, save_stage, stored_year_groups,
@@ -624,6 +624,17 @@ def default_shelf_status(movie, minimum):
     return "Eligible"
 
 
+def scorecard_freshness(movies, today):
+    """Measure detailed page checks separately from the weekly offers and search indexes."""
+    dates = [m.get("rtScorecard", {}).get("checked") for m in movies if default_streaming_movie(m)]
+    cutoff = (today - timedelta(days=28)).isoformat()
+    recent = sum(1 for checked in dates if checked and checked > cutoff)
+    missing = sum(not checked for checked in dates)
+    return (f"Default streaming view · {len(dates):,} movies · detailed RT scorecards · "
+            f"{recent:,} checked in the last 28 days · {len(dates) - recent - missing:,} checked earlier · "
+            f"{missing:,} without a check date.")
+
+
 def report_shelf_changes(previous, catalog, out):
     from collections import Counter
     for minimum in (MIN_SCORE, 90):
@@ -667,12 +678,15 @@ def check_availability(checkpoint, id_map, previous, budget_minutes):
                     print(file=out)
 
 
-def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=False, offer_budget_minutes=None):
+def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=False, offer_budget_minutes=None,
+            overdue_reserve=0):
+    if not 0 <= overdue_reserve <= scorecard_limit or (overdue_reserve and (scores_only or prepare_only)):
+        raise ValueError("The overdue reserve requires a full refresh and must fit within the scorecard limit.")
+    discovery_limit = 0 if scores_only else (scorecard_limit - overdue_reserve) // 2
     catalog = {}
     snapshot = previous_snapshot()
     previous = snapshot.get("movies", [])
     id_map = identities()
-    discovery_limit = 0 if scores_only else scorecard_limit // 2
     coverage = snapshot.get("coverage")
     offers_updated = None
     if scores_only:
@@ -692,7 +706,7 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
             apply_archives(catalog, previous, *archives)
             try:
                 notice = add_review_counts(catalog, id_map, previous, scorecard_limit - discovery_limit,
-                                           raise_on_pause=True)
+                                           raise_on_pause=True, overdue_reserve=overdue_reserve)
             except ScorecardsPaused as error:
                 raise ValueError(f"{error} The previous snapshot stays live.") from error
             result = discover_offered(verified_groups(checkpoint), catalog, id_map, previous,
@@ -713,22 +727,29 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
         summary += (f" Last offer census ({coverage['checked']}): {sum(y['offered'] for y in years):,} offered, "
                     f"{sum(y.get('pendingBoth', 0) for y in years):,} potential two-meter matches await verification.")
     print(summary, flush=True)
+    freshness = scorecard_freshness(catalog.values(), datetime.now(timezone.utc).date())
+    print(freshness, flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            if overdue_reserve:
+                print(notice, file=out)
+                print(file=out)
             print(summary, file=out)
+            print(file=out)
+            print(freshness, file=out)
             print(file=out)
             report_shelf_changes(previous, catalog, out)
 
 
 def main(scores_only=False, scorecard_limit=DEFAULT_LIMIT, discovery_year=None, prepare_only=False,
-         offer_budget_minutes=None):
+         offer_budget_minutes=None, overdue_reserve=0):
     # The launcher and command line can refresh the same snapshot.
     with (ROOT / "data" / ".refresh.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("A Goodreels refresh is already running.")
-        refresh(scores_only, scorecard_limit, discovery_year, prepare_only, offer_budget_minutes)
+        refresh(scores_only, scorecard_limit, discovery_year, prepare_only, offer_budget_minutes, overdue_reserve)
 
 
 if __name__ == "__main__":
@@ -739,6 +760,8 @@ if __name__ == "__main__":
                         help="Checkpoint and exit 75 before a JustWatch request would start past this budget.")
     parser.add_argument("--scorecard-limit", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help="Maximum film-page requests this pass (default %(default)s).")
+    parser.add_argument("--overdue-reserve", type=int, default=0, metavar="N",
+                        help="Within the limit, reserve up to N requests for overdue verified pages only.")
     parser.add_argument("--discovery-year", type=int, metavar="YYYY",
                         help="Check this original release year for additional offered movies regardless of JustWatch score.")
     args = parser.parse_args()
@@ -751,7 +774,8 @@ if __name__ == "__main__":
     if args.scorecard_limit < 0:
         parser.error("--scorecard-limit must be zero or greater")
     try:
-        main(args.scores_only, args.scorecard_limit, args.discovery_year, args.prepare_offers, args.offer_budget_minutes)
+        main(args.scores_only, args.scorecard_limit, args.discovery_year, args.prepare_offers,
+             args.offer_budget_minutes, args.overdue_reserve)
     except JustWatchPaused as error:
         print(f"Availability paused. {error} Saved progress. The previous catalog stays live.", file=sys.stderr)
         sys.exit(75)

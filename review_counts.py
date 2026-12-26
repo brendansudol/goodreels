@@ -10,9 +10,9 @@ from contextlib import closing
 from decimal import Decimal
 from functools import lru_cache
 from http.client import HTTPException
-from itertools import islice, zip_longest
+from itertools import chain, cycle, islice, zip_longest
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -408,12 +408,25 @@ def missing_qualifying_count(movie):
                for meter, count in (("score", "criticReviews"), ("audience", "audienceCountMin")))
 
 
+def near_cutoff(movie):
+    return any(abs((movie.get(field) or 0) - cutoff) <= 2
+               for field in ("score", "audience") for cutoff in (MIN_SCORE, 90))
+
+
+def recent_release(movie, year):
+    return not movie.get("year") or movie["year"] >= year - 2
+
+
 def weekly_score_check(movie, year):
-    """Give recent releases, unknown years and scores near either shelf cutoff priority."""
-    released = movie.get("year")
-    return (not released or released >= year - 2 or
-            any(abs((movie.get(field) or 0) - cutoff) <= 2
-                for field in ("score", "audience") for cutoff in (MIN_SCORE, 90)))
+    return recent_release(movie, year) or near_cutoff(movie)
+
+
+def default_streaming_movie(movie):
+    """Mirror Discover's initial filters, before personal viewing history."""
+    count = movie.get("rtScorecard", {}).get("criticReviews")
+    if count is None:
+        count = movie.get("archivedCounts", {}).get("score", {}).get("count")
+    return bool(movie.get("services") and (movie.get("score") or 0) >= 90 and (count or 0) >= 40)
 
 
 def priority(movie):
@@ -429,7 +442,7 @@ def priority(movie):
 
 
 def scheduled_pages(jobs, cache, hints=None):
-    """Fill unchecked pages and alternate priority revisits with the older backlog."""
+    """Order candidate paths for discovery or unresolved catalog matches."""
     new, urgent, repeats = [], [], []
     year = datetime.now(timezone.utc).year
     for path, movies in jobs.items():
@@ -476,6 +489,78 @@ def scheduled_pages(jobs, cache, hints=None):
             if revisit is not None:
                 yield revisit
     yield from revisits
+
+
+def upkeep_pages(jobs, cache, today, regular_limit=None, pending=None):
+    """Rotate confirmed film pages independently of unverified URL candidates."""
+    cards, candidates = {}, {}
+    for path, movies in jobs.items():
+        matched = [m for m in movies if m.get("rtPath") == path and m.get("rtScorecard", {}).get("checked")]
+        if matched:
+            cards[path] = matched
+        else:
+            candidates[path] = movies
+
+    # Order within each group by the last successful check. The snapshot supplies
+    # these dates even when the runner has lost its SQLite cache.
+    checked = {p: max(m["rtScorecard"]["checked"] for m in group) for p, group in cards.items()}
+    popularity = {p: max(m["popularity"] for m in group) for p, group in cards.items()}
+    oldest = sorted(cards, key=lambda p: (checked[p], -popularity[p], p))
+
+    def matching(predicate, before=None):
+        return (p for p in oldest if (not before or checked[p] <= before) and any(predicate(m) for m in cards[p]))
+
+    # Once caught up, return the shelf's reserved capacity to older films.
+    # A recently checked shelf title can still qualify in another group.
+    shelf = matching(default_streaming_movie, (today - 4 * WEEK).isoformat())
+    recent = matching(lambda m: recent_release(m, today.year))
+    close = matching(near_cutoff)
+    top = set(sorted(oldest, key=popularity.get, reverse=True)[:200])
+    popular = (p for p in oldest if p in top)
+    backlog = iter(oldest)
+    probes = scheduled_pages(candidates, cache)
+
+    # Two of the shelf's four turns go to the oldest cards when they reach
+    # six months. Both iterators share the same shelf position.
+    cutoff = (today - 26 * WEEK).isoformat()
+    catchup = chain((p for p in oldest if checked[p] <= cutoff), shelf)
+    rotation = (shelf, popular, probes, catchup, backlog, recent, shelf, close, backlog, catchup)
+    selected = set()
+
+    def take(group):
+        # Multiple groups can nominate the same URL, including shared editions.
+        return next((p for p in group if p not in selected and (pending is None or pending(p))), None)
+
+    for group in cycle(rotation):
+        if len(selected) == regular_limit:
+            break
+        path = take(group) or take(backlog) or take(probes)
+        if path is None:
+            return
+        selected.add(path)
+        yield path
+
+    # Use the reserve only on verified pages. Keep the default view current
+    # even when a large batch of lower-priority cards comes due at once.
+    overdue = []
+    for path in oldest:
+        if path in selected:
+            continue
+        group = cards[path]
+        on_shelf = any(default_streaming_movie(m) for m in group)
+        if on_shelf or path in top or any(recent_release(m, today.year) or missing_qualifying_count(m)
+                                        for m in group):
+            weeks = 4
+        elif any(near_cutoff(m) for m in group):
+            weeks = 8
+        else:
+            weeks = 12
+        due = date.fromisoformat(checked[path]) + weeks * WEEK
+        if due <= today:
+            overdue.append((not on_shelf, due, -popularity[path], path))
+    for _, _, _, path in sorted(overdue):
+        if pending is None or pending(path):
+            yield path
 
 
 def apply_scorecard(movie, record):
@@ -574,7 +659,9 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
 
 
 def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None,
-                      raise_on_pause=False, nominated_paths=None, hints=None):
+                      raise_on_pause=False, nominated_paths=None, hints=None, overdue_reserve=0):
+    if not 0 <= overdue_reserve <= limit or (overdue_reserve and hints is not None):
+        raise ValueError("The overdue reserve must fit within the upkeep request limit.")
     paths = film_paths(catalog.values(), identities)
     reviewed = reviewed_matches(catalog.values())
     if path_index is None:
@@ -693,13 +780,31 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                     jobs[probe].append(m)
                 if m["id"] in resolved:
                     break
-        queue = scheduled_pages(jobs, cache, hints)
+        def pending(path):
+            return any(resolved.get(m["id"], path) == path for m in jobs[path])
+
+        regular = limit - overdue_reserve
+        if hints is None:
+            queue = upkeep_pages(jobs, cache, today, regular, pending)
+        else:
+            queue = filter(pending, scheduled_pages(jobs, cache, hints))
         if jobs and limit:
             print(f"Checking up to {min(limit, len(jobs)):,} of {len(jobs):,} pending RT scorecards.", flush=True)
-        checked = 0
-        pending = (p for p in queue if any(resolved.get(m["id"], p) == p for m in jobs[p]))
+        checked = attempted = 0
+
+        def requests():
+            nonlocal attempted
+            # Leave time for discovery and publication if the source slows down.
+            deadline = time.monotonic() + 35 * 60
+            for path in queue:
+                if attempted >= regular and time.monotonic() >= deadline:
+                    print("Skipping remaining overdue checks to leave time for discovery.", flush=True)
+                    return
+                attempted += 1
+                yield path
+
         try:
-            for path, record in fetch_pages(pending, db, limit, today):
+            for path, record in fetch_pages(requests(), db, limit, today):
                 if not record.get("unavailable"):
                     checked += 1
                 for m in jobs[path]:
@@ -711,4 +816,8 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
                 raise ScorecardsPaused(message) from error
             return message
         noun = "scorecard" if checked == 1 else "scorecards"
-        return f"Checked {checked:,} Rotten Tomatoes {noun}."
+        notice = f"Checked {checked:,} Rotten Tomatoes {noun}."
+        if overdue_reserve:
+            notice += (f" Used {min(regular, attempted):,} regular upkeep requests and "
+                       f"{max(0, attempted - regular):,} of {overdue_reserve:,} extra requests for overdue cards.")
+        return notice

@@ -58,6 +58,118 @@ class Scores(unittest.TestCase):
             jobs[path] = [film(year=1960, score=score, rtPath=path, rtScorecard=primary(checked=checked))]
         self.assertEqual(list(rt.scheduled_pages(jobs, {})), ["near", "old", "also"])
 
+    def test_upkeep_reserves_checks_for_the_default_view_and_rotates_other_groups(self):
+        today = datetime(2026, 12, 28).date()
+        jobs = {}
+
+        def add(key, days, **changes):
+            path = "/m/" + key
+            card = primary(checked=(today - timedelta(days=days)).isoformat())
+            item = film(key, rtPath=path, rtScorecard=card, year=1960)
+            item.update(changes)
+            jobs[path] = [item]
+
+        for i in range(250):
+            add(f"other{i}", 30, popularity=10)
+        for i in range(20):
+            add(f"shelf{i}", 28, services={"Netflix": "url"})
+        for i in range(100):
+            add(f"probe{i}", 0, rtScorecard={}, score=91)
+        add("oldest", 80)
+        add("next_oldest", 79)
+        add("popular", 40, popularity=1000)
+        add("recent", 15, year=2026)
+        add("close", 14, score=89)
+        order = list(rt.upkeep_pages(jobs, {}, today))
+        self.assertCountEqual(order, jobs.keys())
+        self.assertEqual(sum(p.startswith("/m/shelf") for p in order[:10]), 4)
+        self.assertEqual(sum(p.startswith("/m/probe") for p in order[:10]), 1)
+        for name in ("oldest", "next_oldest", "recent", "close", "popular"):
+            self.assertIn("/m/" + name, order[:10])
+
+        for i in range(12):
+            add(f"overdue{i}", 182, popularity=0)
+        batch = list(rt.upkeep_pages(jobs, {}, today))[:10]
+        self.assertEqual(sum(p.startswith("/m/overdue") for p in batch), 4)
+        self.assertEqual(sum(p.startswith("/m/shelf") for p in batch), 2)
+
+    def test_caught_up_shelf_releases_slots_and_shared_paths_only_appear_once(self):
+        today = datetime(2026, 12, 28).date()
+        recent = film(services={"Netflix": "url"}, rtPath="recent", score=90, year=2026,
+                      popularity=999, rtScorecard=primary(checked="2026-12-21"))
+        old = film(rtPath="old", year=1980, rtScorecard=primary(checked="2026-06-01"))
+        jobs = {"recent": [recent, dict(recent, id="second")], "old": [old]}
+        self.assertEqual(list(rt.upkeep_pages(jobs, {}, today)), ["old", "recent"])
+        self.assertEqual(list(rt.upkeep_pages({}, {}, today)), [])
+
+    def test_reserve_only_checks_overdue_confirmed_pages(self):
+        today = datetime(2026, 12, 28).date()
+        jobs = {}
+
+        def add(path, age, **changes):
+            card = primary(checked=(today - timedelta(days=age)).isoformat())
+            item = film(path, rtPath=path, rtScorecard=card, year=1980)
+            item.update(changes)
+            jobs[path] = [item]
+
+        for i in range(200):
+            add(f"popular{i}", 7, popularity=100, score=90)
+        add("popular0", 28, popularity=100)
+        add("unknown", 90, rtScorecard={})
+        add("recent", 28, year=2025)
+        add("recent-fresh", 27, year=2025)
+        add("close", 56, audience=78)
+        add("close-fresh", 55, score=92)
+        add("stable", 90)
+        add("stable-fresh", 83)
+        add("shelf", 28, services={"Hulu": "url"})
+        order = list(rt.upkeep_pages(jobs, {}, today, regular_limit=0))
+        self.assertEqual(order[:2], ["shelf", "stable"])
+        self.assertCountEqual(order, ["shelf", "popular0", "recent", "close", "stable"])
+
+    def test_reserve_stops_after_soft_deadline_and_never_expands_regular_checks(self):
+        today = datetime.now(timezone.utc).date()
+        for age, elapsed, expected in [(7, 1, 1), (35, 1, 3), (35, 35 * 60, 1)]:
+            with self.subTest(age=age, elapsed=elapsed), tempfile.TemporaryDirectory() as d:
+                card = primary(checked=(today - timedelta(days=age)).isoformat())
+                movies = [film(f"tm{i}", f"tt{i}", rtPath=f"/m/test_{i}", year=today.year,
+                               rtScorecard=dict(card)) for i in range(5)]
+                ids = {m["rtPath"]: m["imdbId"] for m in movies}
+                with patch.object(rt, "fetch_scorecard", return_value=primary(year=today.year)) as fetch, \
+                     patch.object(rt, "time") as clock:
+                    clock.monotonic.side_effect = [0, elapsed, elapsed]
+                    notice = rt.add_review_counts({m["id"]: dict(m) for m in movies}, ids, movies, 3,
+                                                  Path(d) / "pages", {}, overdue_reserve=2)
+                self.assertEqual(fetch.call_count, expected)
+                self.assertIn(f"{expected - 1} of 2 extra", notice)
+
+    def test_scorecard_freshness_matches_critic_only_streaming_view(self):
+        today = datetime(2026, 12, 28).date()
+        current = film(services={"Netflix": "url"}, audience=None, score=90,
+                       rtScorecard=primary(criticReviews=40, checked="2026-12-01"))
+        older = dict(current, rtScorecard=primary(checked="2026-11-30"))
+        archived = dict(current, rtScorecard={}, archivedCounts={"score": {"count": 45}})
+        excluded = [dict(current, services={}), dict(current, score=89),
+                    dict(archived, rtScorecard=primary(criticReviews=39))]
+        summary = refresh.scorecard_freshness([current, older, archived, *excluded], today)
+        self.assertIn("3 movies", summary)
+        self.assertIn("1 checked in the last 28 days · 1 checked earlier · 1 without a check date", summary)
+
+    def test_upkeep_and_discovery_count_failed_requests_against_the_limit(self):
+        movies = [film(f"tm{i}", f"tt{i}", rtPath=f"/m/movie_{i}") for i in range(16)]
+        ids = {m["rtPath"]: m["imdbId"] for m in movies}
+        error = HTTPError("url", 500, "Error", {}, io.BytesIO())
+        self.addCleanup(error.close)
+        with tempfile.TemporaryDirectory() as d, patch.object(rt.time, "sleep"), \
+             patch.object(rt, "fetch_scorecard", side_effect=error) as fetch:
+            cache = Path(d) / "cache"
+            catalog = {m["id"]: m for m in movies}
+            rt.add_review_counts(catalog, ids, [], 5, cache, {})
+            self.assertEqual(fetch.call_count, 5)
+            rt.add_review_counts(catalog, ids, [], 4, cache, {}, hints={})
+            self.assertEqual(fetch.call_count, 9)
+            self.assertEqual(len({call.args[0] for call in fetch.call_args_list}), 9)
+
     def test_unreadable_json_retries_the_same_request_and_fails_closed(self):
         def response(body):
             stream = io.BytesIO(body)
@@ -544,7 +656,7 @@ class Scores(unittest.TestCase):
              patch.object(refresh, "search_batch", side_effect=AssertionError("unexpected search")), \
              patch.object(refresh, "detail_batch", side_effect=AssertionError("unexpected detail")), \
              patch.object(refresh, "load_archives", return_value=({}, {})), \
-             patch.object(refresh, "add_review_counts", side_effect=[TimeoutError(), "checked", "checked"]), \
+             patch.object(refresh, "add_review_counts", side_effect=[TimeoutError(), "checked", "checked"]) as checks, \
              patch.object(refresh, "screen_offers", side_effect=screen), patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}):
             (refresh.ROOT / "data").mkdir()
             target = refresh.ROOT / "data" / "catalog.js"
@@ -554,7 +666,11 @@ class Scores(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 refresh.main()
             self.assertEqual(refresh.previous_snapshot()["updated"], "before")
-            refresh.main()
+            refresh.main(scorecard_limit=3000, overdue_reserve=1500)
+            upkeep, discovery = checks.call_args_list[-2:]
+            self.assertEqual(upkeep.args[3], 2250)
+            self.assertEqual(upkeep.kwargs["overdue_reserve"], 1500)
+            self.assertEqual(discovery.args[3], 750)
             scan.assert_called_once()
             rated.assert_called_once()
             saved = refresh.previous_snapshot()

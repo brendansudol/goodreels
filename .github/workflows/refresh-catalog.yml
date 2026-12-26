@@ -96,7 +96,7 @@ jobs:
         run: test -s data/.refresh-offers.sqlite3
       - name: Finish availability checks and refresh scores and review counts
         id: scores
-        run: python3 -u refresh_catalog.py --offer-budget-minutes 240 --scorecard-limit 1500
+        run: python3 -u refresh_catalog.py --offer-budget-minutes 240 --scorecard-limit 3000 --overdue-reserve 1500
       - name: Keep additional progress for a retry
         if: ${{ failure() && steps.scores.outcome == 'failure' }}
         uses: actions/cache/save@v5
