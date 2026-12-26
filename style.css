@@ -40,7 +40,7 @@ button:disabled { cursor: default; opacity: .45; }
 .skip:focus { top: 6px; }
 
 /* Header and shared controls */
-.head-inner, .section-top, .shelf-controls, .shelf-footer, nav, .year-filter, footer {
+.head-inner, .section-top, .shelf-controls, .shelf-footer, nav, footer {
   display: flex;
   align-items: center;
 }
@@ -51,7 +51,7 @@ button:disabled { cursor: default; opacity: .45; }
   gap: 12px;
 }
 nav { gap: clamp(1px, .5vw, 9px); }
-.nav-link, .search, .primary-button, .secondary-button, .year-picker, .sort-picker, .score-btn {
+.nav-link, .search, .primary-button, .secondary-button, .year-picker, .sort-picker {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -74,7 +74,7 @@ nav { gap: clamp(1px, .5vw, 9px); }
 .nav-link span { font-size: .8em; color: var(--muted); }
 .nav-link span:empty { display: none; }
 
-.search, .secondary-button, .year-picker, .sort-picker, .score-btn {
+.search, .secondary-button, .year-picker, .sort-picker {
   padding-inline: clamp(11px, 1.5vw, 16px);
   border: 1px solid var(--line);
 }
@@ -99,7 +99,7 @@ nav { gap: clamp(1px, .5vw, 9px); }
   outline: 2px solid var(--ink);
   outline-offset: 1px;
 }
-.primary-button, .secondary-button, .score-btn { justify-content: center; }
+.primary-button, .secondary-button { justify-content: center; }
 .primary-button {
   background: var(--ink);
   color: var(--paper);
@@ -107,8 +107,7 @@ nav { gap: clamp(1px, .5vw, 9px); }
   padding: 9px 18px;
 }
 .primary-button:hover { background: var(--muted); border-color: var(--muted); }
-.secondary-button:hover, .year-picker:hover, .year-step:hover:enabled,
-.score-btn:hover, .sort-picker:hover, .dialog-close:hover {
+.secondary-button:hover, .year-picker:hover, .sort-picker:hover, .dialog-close:hover {
   border-color: var(--muted);
   background: var(--wash);
 }
@@ -134,16 +133,6 @@ h1, .loading-heading {
   outline: none;
 }
 .year-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
-.year-filter { gap: 6px; }
-.year-step {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-}
-.year-step .icon { width: 14px; height: 14px; }
 #open-filters .icon { width: 17px; height: 17px; }
 
 #filter-summary {
@@ -273,11 +262,10 @@ h1, .loading-heading {
 .poster-open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 4px; }
 .card-title {
   position: relative;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  display: block;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .card-watchlist {
   position: relative;
@@ -376,37 +364,14 @@ dialog::backdrop { background: #090b0a80; backdrop-filter: blur(5px); }
 .dialog-close::after { content: ""; position: absolute; inset: -6px; }
 .dialog-close:hover { background: var(--hover); }
 .dialog-close .icon { width: 17px; height: 17px; }
-.text-action, #clear-years {
+.text-action {
   padding-block: 5px;
   font: 500 .8125rem/1.4 var(--mono);
   letter-spacing: -.03em;
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.text-action:hover, #clear-years:hover { color: var(--muted); }
-
-#year-dialog { width: 380px; }
-#year-dialog-title { margin: 0 32px 20px 0; font-size: 1.2rem; }
-.year-fields, .year-presets, .year-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.year-fields label { flex: 1; min-width: 0; font-size: .875rem; }
-.year-fields input {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-  padding: 9px 13px;
-  border-radius: var(--poster-radius);
-  border: 1px solid var(--line);
-  background: transparent;
-  font: 500 1rem var(--mono);
-}
-.year-presets { margin: 14px 0 22px; flex-wrap: wrap; }
-.score-btn { font-size: .8125rem; padding-inline: 12px; }
-.year-actions { justify-content: space-between; }
-#year-error { font-size: .85rem; margin: 8px 0 0; color: var(--error); }
+.text-action:hover { color: var(--muted); }
 
 /* Film details */
 #dialog.movie-dialog {
@@ -911,7 +876,6 @@ dialog::backdrop { background: #090b0a80; backdrop-filter: blur(5px); }
   #filter-summary > span + span::before { left: -11px; }
   .shelf-controls > :is(.year-picker, .secondary-button) { min-height: 35px; padding-inline: 11px; }
   .nav-link { gap: 4px; padding-inline: 8px; }
-  .year-step { width: 33px; height: 33px; }
 }
 @media (max-width: 699px) {
   :root { --columns: 3; }
@@ -953,13 +917,10 @@ dialog::backdrop { background: #090b0a80; backdrop-filter: blur(5px); }
   dialog h2, .empty h2 { font-size: 1.2rem; }
   .info-body dl { font-size: .8125rem; }
   .info-body dt, .info-body dd { overflow-wrap: anywhere; }
-  .year-presets { gap: 6px; }
-  .score-btn { padding-inline: 10px; font-size: .75rem; }
 }
 @media (max-width: 364px) {
   .nav-link { padding-inline: 6px; }
   .nav-link span { font-size: .75em; }
-  .year-filter { gap: 4px; }
   .shelf-controls, .shelf-controls > :is(.year-picker, .secondary-button) { gap: 5px; }
   footer .brand { font-size: 1rem; }
   footer button { font-size: .75rem; }
@@ -968,11 +929,10 @@ dialog::backdrop { background: #090b0a80; backdrop-filter: blur(5px); }
 @media (pointer: coarse) {
   .search input, .year-picker select { font-size: 1rem; }
   .search { width: min(100%, 130px); min-height: 40px; }
-  .nav-link, #filter-summary, .year-actions button, .score-btn, .segments label,
-  .accolade-options label, .text-action, #accolade-match, #open-filters, .year-step,
+  .nav-link, #filter-summary, .segments label,
+  .accolade-options label, .text-action, #accolade-match, #open-filters,
   .shelf-controls .year-picker, .sort-picker select, .filter-actions button,
   .rental-options .service-link, footer button { min-height: 44px; }
-  .year-step { width: 44px; }
   .card-watchlist::after {
     content: "";
     position: absolute;

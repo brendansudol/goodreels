@@ -19,7 +19,7 @@ The server uses the Python standard library. Keep its Terminal window open while
 - The heading names a selected accolade, streaming service or genre. Select the movie count and filter summary beneath it to edit your filters.
 - Under **Accolades**, choose Best Picture nominees or winners, Sight and Sound, or the Letterboxd Top 250. With several selections, **Match any** includes films on at least one list and **Match all** requires every selection. Winners count as nominees. **Clear** inside **Accolades** keeps the other filters in place.
 - **Full catalog** clears the search and filters, including the score and review minimums, and shows seen films and paid offers. To keep other filters while dropping just the score and count requirements, choose **Any** under **Score source**.
-- Choose a release year and use the arrows to move between years with your filters in place. **Custom range** accepts a start year, an end year, or both.
+- The year menu lists the four most recent years, decades back to the 1990s, and **Pre-1990**. Shared links to other years or ranges still work.
 - Turn on **Include rentals & purchases** for digital store offers. Sort by **Most audience ratings** to see widely rated movies first. For a count such as 5,000+, Goodreels sorts using 5,000.
 - In **Discover**, select **+** beside a title to save it to your watchlist or the checkmark to remove it. Open the poster to see scores, review counts, and viewing options or to mark the movie as seen. **Unseen only** hides movies you have marked as seen.
 

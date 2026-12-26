@@ -59,8 +59,6 @@
     trophy: '<path d="M6.4 3.5h11.2v4.1c0 4.3-2.5 7.2-5.6 7.2S6.4 11.9 6.4 7.6ZM6.4 5H2.3c0 4.3 1.2 6.4 5.2 6.6M17.6 5h4.1c0 4.3-1.2 6.4-5.2 6.6M12 14.8v3.6m-3 0h6m-8.3 2.7h10.6"/>',
     letterboxd: '<circle cx="5" cy="12" r="4"/><circle cx="12" cy="12" r="4"/><circle cx="19" cy="12" r="4"/>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
-    back: '<path d="m15 5-7 7 7 7"/>',
-    forward: '<path d="m9 5 7 7-7 7"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     check: '<path d="m4.5 12 5 5L20 6.5"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>',
@@ -170,18 +168,26 @@
     }
   }
   readLibrary();
-  const catalogYears = new Set(catalog.movies.map((movie) => movie.year).filter(Number.isInteger));
-  for (const entry of library.values()) {
-    if (Number.isInteger(entry.movie.year)) catalogYears.add(entry.movie.year);
-  }
-  const firstYear = Math.min(...catalogYears);
-  const lastYear = Math.max(...catalogYears);
   const yearPicker = $("#release-year");
-  const yearDialog = $("#year-dialog");
   const filtersDialog = $("#filters-dialog");
-  for (let year = lastYear; year >= firstYear; year--) {
-    yearPicker.add(new Option(String(year), String(year)));
+  const yearChoices = [];
+  function addYearChoice(label, from, through, heading) {
+    const option = new Option(label, from || through ? label : "");
+    yearPicker.add(option);
+    yearChoices.push({ option, from, through, heading });
   }
+  // Future-dated listings shouldn't push recent releases out of the menu.
+  const catalogYear = new Date(catalog.updated).getUTCFullYear();
+  addYearChoice("All years", null, null);
+  for (let year = catalogYear; year > catalogYear - 4; year--) {
+    addYearChoice(String(year), year, year);
+  }
+  for (let decade = catalogYear - catalogYear % 10; decade >= 1990; decade -= 10) {
+    addYearChoice(`${decade}s`, decade, decade + 9, `${decade}s releases`);
+  }
+  addYearChoice("Pre-1990", null, 1989, "Movies before 1990");
+  const linkedYear = new Option();
+  linkedYear.disabled = true;
   const movieById = (id) => moviesById.get(id) || library.get(id)?.movie;
   const viewNames = {
     discover: "Movie explorer",
@@ -327,13 +333,13 @@
     $("#runtime").value = state.runtime;
     state.query = filters.get("q") || "";
     const exact = filters.get("year");
-    const single = exact && !yearError(exact, exact) ? exact : "";
+    const single = validYear(exact) ? exact : "";
     const from = single || filters.get("from") || "";
     const through = single || filters.get("through") || "";
-    const valid = !yearError(from, through);
+    const valid = (!from || validYear(from)) && (!through || validYear(through))
+      && (!from || !through || Number(from) <= Number(through));
     state.fromYear = valid && from ? Number(from) : null;
     state.throughYear = valid && through ? Number(through) : null;
-    if (yearDialog.open) yearDialog.close();
     if (filtersDialog.open) filtersDialog.close();
     updateYearControl();
     state.includePaid = filters.has("paid") ? filters.get("paid") === "1" : !discover;
@@ -492,9 +498,9 @@
     const discover = state.view === "discover";
     const full = discover && visible.length === catalog.movies.length;
     const { title, parts } = discover && !full ? discoverHeading() : { title: "", parts: [] };
-    const year = discover && !title && singleYear();
-    const fallback = year ? `${year} releases` : viewNames[state.view];
-    $("#section-title").textContent = full ? "Full catalog" : title || fallback;
+    const year = singleYear();
+    const period = year ? `${year} releases` : currentYearChoice()?.heading;
+    $("#section-title").textContent = full ? "Full catalog" : title || period || viewNames[state.view];
 
     const summary = $("#filter-summary");
     summary.hidden = !title && !parts.length;
@@ -851,7 +857,7 @@
     updateAccolades([]);
     accoladeInputs[0].focus();
   };
-  for (const modal of [dialog, yearDialog, filtersDialog]) {
+  for (const modal of [dialog, filtersDialog]) {
     modal.querySelector(".dialog-close").onclick = () => modal.close();
     modal.addEventListener("click", (event) => {
       if (event.target !== modal) return;
@@ -958,92 +964,40 @@
       else history.replaceState(null, "", url);
     }
   }
-  function yearError(from, through) {
-    if ([from, through].some((value) => value && !/^[1-9]\d{3}$/.test(value))) {
-      return "Enter a four-digit year or leave the field blank.";
-    }
-    return from && through && Number(from) > Number(through)
-      ? "The end year must be the same as or later than the start year."
-      : "";
+  function validYear(value) {
+    return /^[1-9]\d{3}$/.test(value);
   }
   function singleYear() {
     return state.fromYear === state.throughYear ? state.fromYear : null;
   }
+  function currentYearChoice() {
+    return yearChoices.find(({ from, through }) => from === state.fromYear && through === state.throughYear);
+  }
   function updateYearControl() {
     const { fromYear, throughYear } = state;
-    const year = singleYear();
-    $("#year-from").value = fromYear ?? "";
-    $("#year-through").value = throughYear ?? "";
-    $("#year-error").hidden = true;
-    const custom = $("#year-range-caption");
-    const hasBounds = Boolean(fromYear || throughYear);
-    const listedYear = year !== null && year >= firstYear && year <= lastYear;
-    custom.hidden = !hasBounds || listedYear;
-    if (!custom.hidden) {
-      if (year) custom.textContent = String(year);
-      else if (fromYear && throughYear) custom.textContent = `${fromYear}–${throughYear}`;
-      else custom.textContent = fromYear ? `From ${fromYear}` : `Through ${throughYear}`;
+    const choice = currentYearChoice();
+    // Older links may refer to a year or range outside the shortcuts.
+    linkedYear.remove();
+    if (!choice) {
+      if (singleYear()) linkedYear.text = String(fromYear);
+      else if (fromYear && throughYear) linkedYear.text = `${fromYear}–${throughYear}`;
+      else linkedYear.text = fromYear ? `From ${fromYear}` : `Through ${throughYear}`;
+      yearPicker.add(linkedYear);
     }
-    yearPicker.value = listedYear ? String(year) : hasBounds ? "active" : "";
-    $("#year-picker-label").textContent = yearPicker.selectedOptions[0].text;
-    $(".year-filter").hidden = !year;
-    if (!year) return;
-    for (const button of document.querySelectorAll("[data-year-step]")) {
-      const delta = Number(button.dataset.yearStep);
-      const direction = delta < 0 ? "Previous" : "Next";
-      button.disabled = delta < 0 ? year <= firstYear : year >= lastYear;
-      const target = year + delta;
-      const label = button.disabled ? `${direction} year` : `${direction} year (${target})`;
-      button.title = label;
-      button.setAttribute("aria-label", label);
-    }
-  }
-  function applyYears(from, through, focus = yearPicker) {
-    const error = yearError(from, through);
-    if (error) {
-      $("#year-error").textContent = error;
-      $("#year-error").hidden = false;
-      return;
-    }
-    state.fromYear = from ? Number(from) : null;
-    state.throughYear = through ? Number(through) : null;
-    state.limit = PAGE_SIZE;
-    updateYearControl();
-    if (yearDialog.open) yearDialog.close();
-    syncSearch(true);
-    render();
-    (focus.disabled ? yearPicker : focus).focus({ preventScroll: true });
+    const selected = choice?.option ?? linkedYear;
+    selected.selected = true;
+    $("#year-picker-label").textContent = selected.text;
   }
   yearPicker.onchange = () => {
-    const value = yearPicker.value;
-    if (value === "range") {
-      updateYearControl();
-      yearDialog.showModal();
-      $("#year-from").focus();
-    } else {
-      applyYears(value, value);
-    }
+    const choice = yearChoices.find(({ option }) => option.selected);
+    if (!choice) return;
+    state.fromYear = choice.from;
+    state.throughYear = choice.through;
+    state.limit = PAGE_SIZE;
+    updateYearControl();
+    syncSearch(true);
+    render();
   };
-  for (const button of document.querySelectorAll("[data-year-step]")) {
-    button.onclick = () => {
-      const year = singleYear();
-      if (!year || button.disabled) return;
-      const target = String(year + Number(button.dataset.yearStep));
-      applyYears(target, target, button);
-    };
-  }
-  $("#year-form").onsubmit = (event) => {
-    event.preventDefault();
-    applyYears($("#year-from").value.trim(), $("#year-through").value.trim());
-  };
-  $("#clear-years").onclick = () => applyYears("", "");
-  $("#year-form").oninput = () => {
-    $("#year-error").hidden = true;
-  };
-  document.querySelectorAll(".year-presets button").forEach((button) => {
-    button.onclick = () =>
-      applyYears(button.dataset.from || "", button.dataset.through);
-  });
   $("#include-paid").onchange = (event) => {
     state.includePaid = event.target.checked;
     if (!state.includePaid && $("#service").selectedOptions[0]?.dataset.store) {
@@ -1064,7 +1018,6 @@
       event.key === "/" &&
       state.view === "discover" &&
       !dialog.open &&
-      !yearDialog.open &&
       !filtersDialog.open &&
       !["INPUT", "SELECT", "TEXTAREA"].includes(
         document.activeElement.tagName

@@ -19,11 +19,11 @@
       crossorigin
     />
     <link rel="stylesheet" href="theme.css" />
-    <link rel="stylesheet" href="style.css?v=paper" />
+    <link rel="stylesheet" href="style.css?v=years" />
     <script defer src="data/catalog.js"></script>
     <script defer src="data/accolades.js"></script>
     <script defer src="assets/poster-cache.js"></script>
-    <script defer src="app.js?v=paper"></script>
+    <script defer src="app.js?v=years"></script>
   </head>
   <body>
     <a class="skip" href="#explorer">Skip to movies</a>
@@ -73,16 +73,8 @@
           </div>
           <div class="shelf-controls">
             <label class="year-picker"><span id="year-picker-label">All years</span><i data-icon="chevron"></i>
-              <select id="release-year" aria-label="Release year">
-                <option value="">All years</option>
-                <option id="year-range-caption" value="active" disabled hidden></option>
-                <option value="range">Custom range…</option>
-              </select>
+              <select id="release-year" aria-label="Release year"></select>
             </label>
-            <div class="year-filter" role="group" aria-label="Browse by release year" hidden>
-              <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year"><i data-icon="back"></i></button>
-              <button type="button" class="year-step" data-year-step="1" aria-label="Next year"><i data-icon="forward"></i></button>
-            </div>
             <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
           </div>
         </div>
@@ -200,54 +192,6 @@
         <button type="button" class="text-action" id="full-catalog">Full catalog</button>
         <button id="show-results" type="button" class="primary-button"><span aria-live="polite">Show movies</span></button>
       </div>
-    </dialog>
-    <dialog id="year-dialog" aria-labelledby="year-dialog-title">
-      <h2 id="year-dialog-title">Custom year range</h2>
-      <button type="button" class="dialog-close" aria-label="Close year range"><i data-icon="close"></i></button>
-      <form
-        id="year-form"
-        aria-label="Release year range"
-        novalidate
-      >
-        <div class="year-fields">
-          <label
-            >From<input
-              id="year-from"
-              type="text"
-              inputmode="numeric"
-              placeholder="Any"
-              autocomplete="off"
-              aria-describedby="year-error"
-          /></label>
-          <label
-            >Through<input
-              id="year-through"
-              type="text"
-              inputmode="numeric"
-              placeholder="Any"
-              autocomplete="off"
-              aria-describedby="year-error"
-          /></label>
-        </div>
-        <p id="year-error" role="alert" hidden></p>
-        <div class="year-presets">
-          <button class="score-btn" type="button" data-through="2009">
-            Before 2010
-          </button>
-          <button
-            class="score-btn"
-            type="button"
-            data-from="2020"
-            data-through="2025"
-          >
-            2020–2025
-          </button>
-        </div>
-        <div class="year-actions">
-          <button type="button" id="clear-years">Clear</button
-          ><button class="primary-button" type="submit">Apply</button>
-        </div>
-      </form>
     </dialog>
     <dialog id="dialog">
       <button class="dialog-close" aria-label="Close dialog">

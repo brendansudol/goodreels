@@ -18,7 +18,6 @@
   --ink: #20211f;
   --muted: #5f605c;
   --accent: #e2461c;
-  --error: #a02a11;
   --line: rgb(32 33 31 / 22%);
   --wash: rgb(32 33 31 / 6%);
   --hover: rgb(32 33 31 / 12%);
@@ -39,7 +38,6 @@
     --ink: #f6f5ed;
     --muted: #b7b7b0;
     --accent: #ff7348;
-    --error: #ff9279;
     --line: rgb(246 245 237 / 24%);
     --wash: rgb(246 245 237 / 8%);
     --hover: rgb(246 245 237 / 15%);
