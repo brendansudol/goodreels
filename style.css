@@ -1048,9 +1048,43 @@ dialog::backdrop {
 }
 .text-action { color: #a43828; padding: 5px 0; font-size: .875rem; font-weight: 600; }
 .text-action:hover { text-decoration: underline; text-underline-offset: 3px; }
-#active-accolades {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 16px; font-size: .9rem; margin: -7px 0 15px;
+.section-top:has(+ #filter-summary:not([hidden])) { margin-bottom: 3px; }
+#filter-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 20px;
+  max-width: 100%;
+  overflow: clip;
+  margin: 0 0 10px;
+  padding: 7px 0;
+  color: var(--muted);
+  font-size: .84375rem;
+  font-weight: 460;
+  line-height: 1.5;
+  letter-spacing: -.012em;
+  text-align: left;
 }
+#filter-summary:hover { color: var(--ink); }
+#filter-summary > span {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* A separator in the gap is clipped when an item wraps to a new line. */
+#filter-summary > span + span::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .65;
+}
+#filter-summary .short-label { display: none; }
+#filter-summary .icon { width: 14px; height: 14px; }
 
 #filters-dialog {
   width: 456px;
@@ -1276,19 +1310,29 @@ dialog::backdrop {
   .movie-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 22px 13px; }
   #explorer { margin-top: 23px; }
 }
-@media (max-width: 520px) {
-  .movie-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 21px 12px; }
+@media (max-width: 690px) {
   .shelf-heading { gap: 5px 9px; }
   body:not(.library-view) .section-top {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 8px;
   }
   .shelf-heading:not(.pick-heading) { display: contents; }
   .section-top h1, .pick-heading { grid-column: 1 / -1; justify-self: start; }
   .shelf-heading:not(.pick-heading) .year-picker, .year-filter { justify-self: start; }
-  #open-filters { grid-area: 2 / 2; }
+  #open-filters { grid-area: 2 / 3; }
+}
+@media (max-width: 520px) {
+  .movie-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 21px 12px; }
   dialog { padding: 23px 16px; }
+  .section-top:has(+ #filter-summary:not([hidden])) h1 {
+    font-size: clamp(1.5625rem, 7.2vw, 2rem);
+    text-wrap: balance;
+  }
+  #filter-summary { font-size: .78125rem; column-gap: 16px; margin-bottom: 5px; }
+  #filter-summary > span + span::before { left: -10px; }
+  #filter-summary .wide-label { display: none; }
+  #filter-summary .short-label { display: inline; }
 }
 @container movie-detail (max-width: 535px) {
   .movie-details { padding: 20px 20px 0; }
@@ -1349,6 +1393,7 @@ dialog::backdrop {
   nav { grid-row: 3; grid-column: 1/-1; gap: 18px; height: 32px; }
 }
 @media (pointer: coarse) {
+  #filter-summary { min-height: 44px; }
   .segments label, .accolade-options label, .text-action, #accolade-match { min-height: 44px; }
   #open-filters, .year-step, .year-picker select, .sort-picker select, .filter-actions button { min-height: 44px; }
   .rental-options .service-link { min-height: 44px; }

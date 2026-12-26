@@ -461,14 +461,77 @@
     }
     return parts.join(" · ");
   }
+  function discoverHeading() {
+    let title = "";
+    const parts = [];
+    const add = (label, short) => parts.push({ label, short });
+
+    // Name the shelf after one selection and summarize the other changes from Discover.
+    if (state.accolades.length === 1) {
+      const [award] = state.accolades;
+      title = accoladeLists.get(award).label;
+      if (award === "nominee" || award === "winner") title += "s";
+    } else if (state.accolades.length > 1) {
+      add(`${state.accolades.length} accolades (match ${state.matchAll ? "all" : "any"})`);
+    }
+    if (state.service) {
+      if (title) add(state.service);
+      else title = "Movies on " + state.service;
+    }
+    if (state.genre) {
+      if (title) add(state.genre);
+      else title = state.genre === "Made in Europe" ? "Movies made in Europe" : state.genre + " movies";
+    }
+    if (state.runtime) add($("#runtime").selectedOptions[0].text);
+    if (state.meter === "any") {
+      add("Any score");
+    } else if (state.meter === "both") {
+      add(`Critics & audience ${state.score}%+`, `Both ${state.score}%+`);
+    } else if (state.meter !== "tomatometer" || state.score !== 90) {
+      add(`${meters[state.meter].group} ${state.score}%+`);
+    }
+    for (const key of meterGroups[state.meter]) {
+      const minimum = state.minCounts[key];
+      if (minimum === meters[key].defaultCount) continue;
+      const unit = key === "tomatometer" ? "review" : "rating";
+      add(minimum ? `${fmt(minimum)}+ ${unit}s` : `Any ${unit} count`);
+    }
+    if (state.includePaid) add("Rentals included", "Rentals");
+    if (!state.unseen) add("Seen included");
+    return { title, parts };
+  }
+  function renderHeading() {
+    const discover = state.view === "discover";
+    const full = discover && visible.length === catalog.movies.length;
+    const { title, parts } = discover && !full ? discoverHeading() : { title: "", parts: [] };
+    const year = discover && !title && singleYear();
+    $(".shelf-heading").classList.toggle("pick-heading", Boolean(year));
+    const fallback = year ? `${year} releases` : viewNames[state.view];
+    $("#section-title").textContent = full ? "Full catalog" : title || fallback;
+
+    const summary = $("#filter-summary");
+    summary.hidden = !title && !parts.length;
+    if (summary.hidden) return;
+    parts.unshift({ label: $("#movie-count").textContent });
+    const labels = parts.map(part => part.label);
+    summary.setAttribute("aria-label", [...labels, "Edit filters"].join(", "));
+    if (parts.length > 4) {
+      const remaining = parts.length - 3;
+      parts.splice(3, remaining, { label: `+${remaining} more` });
+    }
+    summary.innerHTML = parts.map(({ label, short }, index) => {
+      const text = short
+        ? `<span class="wide-label">${esc(label)}</span><span class="short-label">${esc(short)}</span>`
+        : esc(label);
+      return `<span>${text}${index === parts.length - 1 ? icon("chevron") : ""}</span>`;
+    }).join("");
+  }
   function renderDiscoverFilters() {
     for (const input of accoladeInputs) input.checked = state.accolades.includes(input.value);
     $("#accolade-match").hidden = state.accolades.length < 2;
     $("#accolade-match").value = state.matchAll ? "all" : "any";
     $("#reset-accolades").hidden = !state.accolades.length;
-    $("#active-accolades").hidden = !state.accolades.length;
     const honors = state.accolades.map((key) => accoladeLists.get(key).label);
-    $("#active-accolades span").textContent = honors.join(state.matchAll ? " and " : " or ");
     $("#accolades-summary").textContent = honors.length > 1 ? `${honors.length} selected` : honors[0] || "Any";
     $("#ratings-summary").textContent = ratingsSummary();
     $(".score-limits").hidden = state.meter === "any";
@@ -499,13 +562,10 @@
         .map((entry) => movieById(entry.movie.id));
     }
     visible.sort(order);
-    const full = discover && visible.length === catalog.movies.length;
-    const title = discover && singleYear() ? `${singleYear()} releases` : viewNames[state.view];
-    $("#section-title").textContent = full ? "Full catalog" : title;
     $("#movie-count").textContent = `${fmt(visible.length)} ${visible.length === 1 ? "movie" : "movies"}`;
+    renderHeading();
     $("#sort").value = state.sort;
     if (discover) renderDiscoverFilters();
-    else $("#active-accolades").hidden = true;
     document.querySelectorAll(".nav-link").forEach((el) => {
       const active = el.dataset.view === state.view;
       el.classList.toggle("active", active);
@@ -772,7 +832,14 @@
       el.focus({ preventScroll: true });
     }
   });
-  $("#open-filters").onclick = () => filtersDialog.showModal();
+  for (const trigger of [$("#open-filters"), $("#filter-summary")]) {
+    trigger.onclick = () => filtersDialog.showModal();
+  }
+  filtersDialog.addEventListener("close", () => {
+    // Removing the last filter can hide the button that opened the dialog.
+    if (!filtersDialog.open && state.view === "discover" && $("#filter-summary").hidden)
+      $("#open-filters").focus({ preventScroll: true });
+  });
   filtersDialog.addEventListener("cancel", (event) => {
     const section = filtersDialog.querySelector("details[open]");
     if (!section) return;
@@ -797,10 +864,6 @@
   $("#reset-accolades").onclick = () => {
     updateAccolades([]);
     accoladeInputs[0].focus();
-  };
-  $("#clear-accolades").onclick = () => {
-    updateAccolades([]);
-    $("#open-filters").focus();
   };
   for (const modal of [dialog, yearDialog, filtersDialog]) {
     modal.querySelector(".dialog-close").onclick = () => modal.close();
@@ -937,7 +1000,6 @@
     }
     yearPicker.value = listedYear ? String(year) : hasBounds ? "active" : "";
     $("#year-picker-label").textContent = yearPicker.selectedOptions[0].text;
-    $(".shelf-heading").classList.toggle("pick-heading", Boolean(year) && state.view === "discover");
     $(".year-filter").hidden = !year;
     if (!year) return;
     for (const button of document.querySelectorAll("[data-year-step]")) {
