@@ -22,6 +22,7 @@
     },
   };
   const meterGroups = {
+    any: [],
     tomatometer: ["tomatometer"],
     popcornmeter: ["popcornmeter"],
     both: ["tomatometer", "popcornmeter"],
@@ -106,6 +107,30 @@
   const watchlistActionLabel = (saved) => saved ? "Remove from watchlist" : "Add to watchlist";
   const localPosters = new Set(window.GOODREEL_POSTERS || []);
   const moviesById = new Map(catalog.movies.map((m) => [m.id, m]));
+  const accolades = window.GOODREEL_ACCOLADES;
+  const accoladeInputs = Array.from(document.querySelectorAll("#accolades input"));
+  const accoladeLists = new Map();
+  if (accolades) {
+    for (const input of accoladeInputs) {
+      accoladeLists.set(input.value, {
+        label: input.labels[0].textContent.trim(),
+        films: new Set(accolades[input.value]),
+      });
+    }
+    $("#accolades").hidden = false;
+  }
+  function accoladeId(movie) {
+    // The verified Isao Takahata listing carries another film's IMDb ID at JustWatch.
+    if (movie.id === "tm54176" && movie.imdbId === "tt2531252" &&
+        movie.rtPath === "/m/grave_of_the_fireflies") return "tt0095327";
+    return movie.imdbId;
+  }
+  function matchesAccolades(movie) {
+    if (!state.accolades.length) return true;
+    const id = accoladeId(movie);
+    const included = (key) => accoladeLists.get(key).films.has(id);
+    return state.matchAll ? state.accolades.every(included) : state.accolades.some(included);
+  }
   const colors = {
     Netflix: "#df2631",
     "Prime Video": "#179bd5",
@@ -172,6 +197,8 @@
     view: "discover",
     score: 90,
     meter: "tomatometer",
+    accolades: [],
+    matchAll: false,
     minCounts: {},
     service: "",
     genre: "",
@@ -236,6 +263,7 @@
   );
   const rating = (m, meter) => m[meters[meter].field];
   function qualifyingScore(m) {
+    if (state.meter === "any") return Math.max(m.score ?? 0, m.audience ?? 0);
     if (state.meter !== "both") return rating(m, state.meter);
     return Number.isInteger(m.score) && Number.isInteger(m.audience) ? Math.min(m.score, m.audience) : null;
   }
@@ -292,6 +320,9 @@
     state.view = view;
     const discover = view === "discover";
     const filters = discover ? params : new URLSearchParams();
+    const selected = new Set(filters.getAll("accolade"));
+    state.accolades = Array.from(accoladeLists.keys()).filter((key) => selected.has(key));
+    state.matchAll = state.accolades.length > 1 && filters.get("match") === "all";
     const mode = filters.get("meter");
     state.meter = Object.hasOwn(meterGroups, mode) ? mode : "tomatometer";
     for (const [key, meter] of Object.entries(meters)) {
@@ -338,7 +369,8 @@
   }
   function matchesDiscoverFilters(m, includePaid = state.includePaid, applyMinCounts = true) {
     if (state.unseen && library.get(m.id)?.seen) return false;
-    if (!meetsMinimumScore(m, state.score)) return false;
+    if (!matchesAccolades(m)) return false;
+    if (state.meter !== "any" && !meetsMinimumScore(m, state.score)) return false;
     if (applyMinCounts && meterGroups[state.meter].some((meter) =>
       state.minCounts[meter] > 0 && !(countMinimum(m, meter) >= state.minCounts[meter])
     )) return false;
@@ -406,7 +438,7 @@
       return;
     }
     $("#empty").innerHTML = `${icon("search")}<h2>No matching movies</h2>
-      <p>Try a different score, runtime, year, genre, or streaming service.</p>
+      <p>Try fewer filters or a different search.</p>
       <button class="secondary-button" id="reset">Reset filters</button>`;
     $("#reset").onclick = () => {
       switchView("discover");
@@ -418,7 +450,15 @@
     };
   }
   function renderDiscoverFilters() {
+    for (const input of accoladeInputs) input.checked = state.accolades.includes(input.value);
+    $("#accolade-match").hidden = state.accolades.length < 2;
+    $("#accolade-match").value = state.matchAll ? "all" : "any";
+    $("#reset-accolades").hidden = !state.accolades.length;
+    $("#active-accolades").hidden = !state.accolades.length;
+    $("#active-accolades span").textContent = state.accolades
+      .map((key) => accoladeLists.get(key).label).join(state.matchAll ? " and " : " or ");
     $("#score-source").value = state.meter;
+    $("#minimum-score").parentElement.hidden = state.meter === "any";
     $("#minimum-score").value = String(state.score);
     $("#filter-sort").value = state.sort;
     $("#show-results").textContent = "Show " + $("#movie-count").textContent;
@@ -443,10 +483,13 @@
         .map((entry) => movieById(entry.movie.id));
     }
     visible.sort(order);
-    $("#section-title").textContent = discover && singleYear() ? `${singleYear()} releases` : viewNames[state.view];
+    const full = discover && visible.length === catalog.movies.length;
+    const title = discover && singleYear() ? `${singleYear()} releases` : viewNames[state.view];
+    $("#section-title").textContent = full ? "Full catalog" : title;
     $("#movie-count").textContent = `${fmt(visible.length)} ${visible.length === 1 ? "movie" : "movies"}`;
     $("#sort").value = state.sort;
     if (discover) renderDiscoverFilters();
+    else $("#active-accolades").hidden = true;
     document.querySelectorAll(".nav-link").forEach((el) => {
       const active = el.dataset.view === state.view;
       el.classList.toggle("active", active);
@@ -601,6 +644,10 @@
       ? "https://www.rottentomatoes.com" + m.rtPath
       : "https://www.rottentomatoes.com/search?search=" + encodeURIComponent(m.title);
     const detailMeters = state.meter === "popcornmeter" ? ["popcornmeter", "tomatometer"] : meterGroups.both;
+    const id = accoladeId(m);
+    const honors = Array.from(accoladeLists)
+      .filter(([key, list]) => list.films.has(id) && (key !== "nominee" || !accoladeLists.get("winner").films.has(id)))
+      .map(([, list]) => `<li>${esc(list.label)}</li>`).join("");
     dialogBody.innerHTML = `<div data-id="${esc(m.id)}">
       <div class="detail-layout">
         <header class="detail-art">
@@ -618,6 +665,7 @@
         </div>
       </div>
       <section class="detail-about">
+        ${honors ? `<ul class="detail-accolades" aria-label="Accolades">${honors}</ul>` : ""}
         <h3>About this movie</h3>
         ${title !== m.title ? `<p class="detail-genres">Also listed as ${esc(m.title)}</p>` : ""}
         ${genres ? `<p class="detail-genres">${genres}</p>` : ""}
@@ -643,6 +691,8 @@
     url.searchParams.delete("unseen");
     url.searchParams.delete("runtime");
     url.searchParams.delete("min");
+    url.searchParams.delete("accolade");
+    url.searchParams.delete("match");
     if (url.href !== location.href) history.pushState(null, "", url);
     switchView(view, url.searchParams);
     window.scrollTo({ top: 0 });
@@ -673,6 +723,27 @@
   });
   $("#open-filters").onclick = () => filtersDialog.showModal();
   $("#show-results").onclick = () => filtersDialog.close();
+  $("#full-catalog").onclick = () => {
+    switchView("discover", new URLSearchParams({ meter: "any", paid: "1", unseen: "0" }));
+    syncSearch(true);
+  };
+  function updateAccolades(keys) {
+    state.accolades = keys;
+    state.matchAll = keys.length > 1 && $("#accolade-match").value === "all";
+    state.limit = PAGE_SIZE;
+    syncSearch();
+    render();
+  }
+  $("#accolades").onchange = () =>
+    updateAccolades(accoladeInputs.filter((input) => input.checked).map((input) => input.value));
+  $("#reset-accolades").onclick = () => {
+    updateAccolades([]);
+    accoladeInputs[0].focus();
+  };
+  $("#clear-accolades").onclick = () => {
+    updateAccolades([]);
+    $("#open-filters").focus();
+  };
   for (const modal of [dialog, yearDialog, filtersDialog]) {
     modal.querySelector(".dialog-close").onclick = () => modal.close();
     modal.addEventListener("click", (event) => {
@@ -745,6 +816,10 @@
     const url = new URL(location.href);
     if (state.meter !== "tomatometer") url.searchParams.set("meter", state.meter);
     else url.searchParams.delete("meter");
+    url.searchParams.delete("accolade");
+    for (const key of state.accolades) url.searchParams.append("accolade", key);
+    if (state.matchAll) url.searchParams.set("match", "all");
+    else url.searchParams.delete("match");
     if (state.sort !== "popular") url.searchParams.set("sort", state.sort);
     else url.searchParams.delete("sort");
     for (const [key, meter] of Object.entries(meters)) {
@@ -925,7 +1000,7 @@
   );
   function catalogInfo() {
     detailId = null;
-    const scoreTotals = Array.from($("#minimum-score").options, (option) => {
+    const scoreTotals = state.meter === "any" ? [] : Array.from($("#minimum-score").options, (option) => {
       const minimum = Number(option.value);
       const count = catalog.movies.filter((movie) => meetsMinimumScore(movie, minimum)).length;
       return `<dt>${meterLabel()} · ${esc(option.label)}</dt><dd>${fmt(count)} movies</dd>`;
@@ -936,8 +1011,17 @@
         <dt>U.S. availability</dt><dd><a href="https://www.justwatch.com/us" target="_blank" rel="noopener noreferrer">JustWatch</a></dd>
         <dt>Catalog updated</dt><dd>${date(catalog.updated)}</dd>
         <dt>U.S. listings checked</dt><dd>${date(catalog.offersUpdated || catalog.updated)}</dd>
+        <dt>Full catalog</dt><dd>${fmt(catalog.movies.length)} movies</dd>
         ${scoreTotals.join("")}
-      </dl></div>`;
+      </dl>
+      ${accolades ? `<h3>Accolades</h3>
+        <p><a href="https://awardsdatabase.oscars.org/" target="_blank" rel="noopener noreferrer">Best Picture</a>
+          includes nominees through the ${accolades.oscarsThrough}th Academy Awards. Winners also count as nominees.</p>
+        <p><a href="https://www.bfi.org.uk/sight-and-sound/greatest-films-all-time" target="_blank" rel="noopener noreferrer">Sight and Sound</a>
+          includes the ${accolades.sightSoundYear} critics’ top 250, including ties.</p>
+        <p><a href="https://letterboxd.com/official/list/letterboxds-top-500-films/" target="_blank" rel="noopener noreferrer">Letterboxd Top 250</a>
+          uses the first 250 films in the official Top 500 as of ${date(accolades.letterboxdDate + "T12:00:00")}.</p>` : ""}
+      </div>`;
     showDialog("About the catalog");
   }
   $("#catalog-info").onclick = catalogInfo;

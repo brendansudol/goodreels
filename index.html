@@ -19,6 +19,7 @@
     />
     <link rel="stylesheet" href="style.css" />
     <script defer src="data/catalog.js"></script>
+    <script defer src="data/accolades.js"></script>
     <script defer src="assets/poster-cache.js"></script>
     <script defer src="app.js"></script>
   </head>
@@ -81,6 +82,10 @@
           </div>
           <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
         </div>
+        <div id="active-accolades" hidden>
+          <span></span>
+          <button type="button" class="text-action" id="clear-accolades">Clear accolades</button>
+        </div>
         <div id="movies" class="movie-grid"></div>
         <div id="empty" class="empty" hidden>Movies couldn’t load. Reload the page to try again.</div>
         <noscript><p>Please enable JavaScript to browse the movie catalog.</p></noscript>
@@ -107,11 +112,28 @@
     <dialog id="filters-dialog" aria-labelledby="filters-title">
       <h2 id="filters-title">Filters</h2>
       <button type="button" class="dialog-close" aria-label="Close filters"><i data-icon="close"></i></button>
+      <fieldset id="accolades" hidden>
+        <legend>Accolades</legend>
+        <div class="accolade-options">
+          <label><input type="checkbox" value="nominee">Best Picture nominee</label>
+          <label><input type="checkbox" value="winner">Best Picture winner</label>
+          <label><input type="checkbox" value="sight-sound">Sight and Sound</label>
+          <label><input type="checkbox" value="letterboxd">Letterboxd Top 250</label>
+        </div>
+        <div class="accolade-controls">
+          <select id="accolade-match" aria-label="Match selected accolades" hidden>
+            <option value="any">Match any</option>
+            <option value="all">Match all</option>
+          </select>
+          <button type="button" class="text-action" id="reset-accolades" hidden>Clear</button>
+        </div>
+      </fieldset>
       <div class="filter-fields">
         <label>Score source<select id="score-source">
           <option value="tomatometer">Tomatometer</option>
           <option value="popcornmeter">Popcornmeter</option>
           <option value="both">Both meters</option>
+          <option value="any">No score filter</option>
         </select></label>
         <label>Minimum score<select id="minimum-score">
           <option value="80">80% and up</option><option value="90">90% and up</option>
@@ -134,7 +156,10 @@
         <label id="unseen-control"><input type="checkbox" id="unseen" checked>Unseen only</label>
         <label class="paid-filter"><input type="checkbox" id="include-paid">Include rentals and purchases</label>
       </div>
-      <div class="filter-actions"><button id="show-results" type="button" class="primary-button">Show movies</button></div>
+      <div class="filter-actions">
+        <button type="button" class="text-action" id="full-catalog">Full catalog</button>
+        <button id="show-results" type="button" class="primary-button">Show movies</button>
+      </div>
     </dialog>
     <dialog id="year-dialog" aria-labelledby="year-dialog-title">
       <h2 id="year-dialog-title">Custom year range</h2>
