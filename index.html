@@ -3,44 +3,44 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#faf9f6" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f9f8f3" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d1d1a" />
     <meta
       name="description"
       content="Discover high-scoring streaming movies and keep track of the ones you've seen."
     />
     <title>Goodreels — Movie discovery</title>
-    <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/mark.svg?v=paper" type="image/svg+xml" />
     <link
       rel="preload"
-      href="assets/serif.woff2"
+      href="assets/ibm-plex-mono.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="style.css?v=paper" />
     <script defer src="data/catalog.js"></script>
     <script defer src="data/accolades.js"></script>
     <script defer src="assets/poster-cache.js"></script>
-    <script defer src="app.js"></script>
+    <script defer src="app.js?v=paper"></script>
   </head>
   <body>
     <a class="skip" href="#explorer">Skip to movies</a>
     <header class="masthead">
       <div class="wrap head-inner">
-        <a class="brand" href="#discover" aria-label="Goodreels home"
-          ><img src="assets/mark.svg" width="36" height="36" alt="" /><span
-            >Goodreels<span class="brand-dot">.</span></span
-          ></a
-        >
+        <a class="brand" href="#discover" aria-label="Goodreels home">
+          <img src="assets/mark.svg?v=paper" width="31" height="26" alt="" />goodreels
+        </a>
         <nav aria-label="Movie library">
           <button class="nav-link active" data-view="discover">
-            <i data-icon="compass"></i>Discover
+            Discover
           </button>
           <button class="nav-link" data-view="watchlist">
-            <i data-icon="bookmark"></i>Watchlist<span id="watch-count"></span>
+            Watchlist<span id="watch-count"></span>
           </button>
           <button class="nav-link" data-view="seen">
-            <i data-icon="eye"></i>Seen<span id="seen-count"></span>
+            Seen<span id="seen-count"></span>
           </button>
         </nav>
         <label class="search"
@@ -49,9 +49,10 @@
             type="search"
             id="search"
             aria-label="Search movies"
-            placeholder="Search movies…"
+            placeholder="Search"
+            aria-keyshortcuts="/"
             autocomplete="off"
-          /><kbd>/</kbd></label
+          /></label
         >
       </div>
     </header>
@@ -68,6 +69,9 @@
         <div class="section-top">
           <div class="shelf-heading">
             <h1 id="section-title" tabindex="-1">Movie explorer</h1>
+            <button type="button" id="filter-summary" aria-haspopup="dialog" aria-controls="filters-dialog" hidden></button>
+          </div>
+          <div class="shelf-controls">
             <label class="year-picker"><span id="year-picker-label">All years</span><i data-icon="chevron"></i>
               <select id="release-year" aria-label="Release year">
                 <option value="">All years</option>
@@ -75,14 +79,13 @@
                 <option value="range">Custom range…</option>
               </select>
             </label>
+            <div class="year-filter" role="group" aria-label="Browse by release year" hidden>
+              <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year"><i data-icon="back"></i></button>
+              <button type="button" class="year-step" data-year-step="1" aria-label="Next year"><i data-icon="forward"></i></button>
+            </div>
+            <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
           </div>
-          <div class="year-filter" role="group" aria-label="Browse by release year" hidden>
-            <button type="button" class="year-step" data-year-step="-1" aria-label="Previous year"><i data-icon="back"></i></button>
-            <button type="button" class="year-step" data-year-step="1" aria-label="Next year"><i data-icon="forward"></i></button>
-          </div>
-          <button id="open-filters" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="filters-dialog"><i data-icon="filters"></i>Filters</button>
         </div>
-        <button type="button" id="filter-summary" aria-haspopup="dialog" aria-controls="filters-dialog" hidden></button>
         <div id="movies" class="movie-grid"></div>
         <div id="empty" class="empty" hidden>Movies couldn’t load. Reload the page to try again.</div>
         <noscript><p>Please enable JavaScript to browse the movie catalog.</p></noscript>
@@ -102,7 +105,9 @@
         </div>
       </section>
       <footer>
-        <span class="footer-brand">Goodreels<span>.</span></span>
+        <a class="brand" href="#discover" aria-label="Goodreels home">
+          <img src="assets/mark.svg?v=paper" width="22" height="18" alt="" />goodreels
+        </a>
         <button id="catalog-info"><i data-icon="info"></i>Catalog info</button>
       </footer>
     </main>
@@ -113,7 +118,7 @@
       </div>
       <details name="filter-panel" id="ratings">
         <summary class="filter-row">
-          <i data-icon="star"></i>Ratings
+          Ratings
           <span class="filter-value" id="ratings-summary"></span><i data-icon="chevron"></i>
         </summary>
         <fieldset id="score-source">
@@ -145,7 +150,7 @@
       </details>
       <details name="filter-panel" id="accolades" hidden>
         <summary class="filter-row">
-          <i data-icon="laurels"></i>Accolades
+          Accolades
           <span class="filter-value" id="accolades-summary"></span><i data-icon="chevron"></i>
         </summary>
         <div class="accolade-controls">
@@ -163,15 +168,15 @@
         </div>
       </details>
       <div class="filter-fields">
-        <label class="filter-row"><i data-icon="screen"></i>Streaming
+        <label class="filter-row">Streaming
           <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
           <select id="service"><option value="">All services</option></select>
         </label>
-        <label class="filter-row"><i data-icon="genre"></i>Genre
+        <label class="filter-row">Genre
           <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
           <select id="genre"><option value="">All genres</option></select>
         </label>
-        <label class="filter-row"><i data-icon="clock"></i>Film length
+        <label class="filter-row">Film length
           <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
           <select id="runtime">
             <option value="">Any length</option>
@@ -182,7 +187,7 @@
             <option value="180plus">3 hours or more</option>
           </select>
         </label>
-        <label class="filter-row"><i data-icon="sort"></i>Sort by
+        <label class="filter-row">Sort by
           <span class="filter-value" aria-hidden="true"></span><i data-icon="chevron"></i>
           <select id="filter-sort"></select>
         </label>
@@ -193,7 +198,7 @@
       </div>
       <div class="filter-actions">
         <button type="button" class="text-action" id="full-catalog">Full catalog</button>
-        <button id="show-results" type="button" class="primary-button"><span aria-live="polite">Show movies</span><i data-icon="arrow"></i></button>
+        <button id="show-results" type="button" class="primary-button"><span aria-live="polite">Show movies</span></button>
       </div>
     </dialog>
     <dialog id="year-dialog" aria-labelledby="year-dialog-title">

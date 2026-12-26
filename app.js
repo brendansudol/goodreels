@@ -32,7 +32,7 @@
     filters: '<path d="M3 7h9m4 0h5M3 17h3m4 0h11"/><circle cx="14" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
     reviewers: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
-    popcorn: '<path d="M5 10a2.6 2.6 0 0 1 .9-4.9 3.2 3.2 0 0 1 5.6-2 2.9 2.9 0 0 1 5.3 1.3A3.1 3.1 0 0 1 20 9.8" fill="#fff2ca"/><path d="m4.5 9.5 2.7 12h9.6l2.7-12z" fill="currentColor"/><path d="m8.5 12 1.2 7m5.8-7-1.2 7" stroke="#fff3d5"/>',
+    popcorn: '<path d="M4 9h16l-2.5 12h-11ZM9 9l1.2 12M15 9l-1.2 12M4.5 9C2 4 7 2 9 5c0-4 6-4 6 0 3-3 7 0 4.5 4"/>',
     calendar:
       '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>',
     compass:
@@ -57,7 +57,7 @@
        <path fill="currentColor" stroke="none" d="M4.5 7.7C4 5 6.2 2.4 8.7 1.8 8.5 4.4 7 6.9 4.5 7.7ZM4.1 11C1.6 9.8.8 7.8 1.5 5.1c2 1.4 3 3.6 2.6 5.9Zm.1 1.1C4.2 9.6 6 8.1 8.1 7.5c-.3 2.2-1.5 4-3.9 4.6Zm.7 3.4c-2.6-.2-4.2-2.2-4.6-4.8 2.4.9 4.2 2.3 4.6 4.8Zm1.3 1.7c-1.2-2.2-.5-4.5 1.4-6.3 1.1 2.5.5 4.5-1.4 6.3ZM9 19.4C6.1 20.5 3.7 19 2.4 17c2.2-.2 4.9.3 6.6 2.4Zm1.3.2c-2.1-1.3-2.4-3.3-1.6-5.4 1.8 1.5 2.5 3.2 1.6 5.4Z"/></g>`
     ).join(""),
     trophy: '<path d="M6.4 3.5h11.2v4.1c0 4.3-2.5 7.2-5.6 7.2S6.4 11.9 6.4 7.6ZM6.4 5H2.3c0 4.3 1.2 6.4 5.2 6.6M17.6 5h4.1c0 4.3-1.2 6.4-5.2 6.6M12 14.8v3.6m-3 0h6m-8.3 2.7h10.6"/>',
-    letterboxd: '<g stroke="none"><circle cx="4.7" cy="12" r="4.7" fill="#ff8517"/><circle cx="19.3" cy="12" r="4.7" fill="#49ace4"/><circle cx="12" cy="12" r="4.7" fill="#00be68"/><path d="M8.35 9.04a4.7 4.7 0 0 1 0 5.92 4.7 4.7 0 0 1 0-5.92m7.3 0a4.7 4.7 0 0 1 0 5.92 4.7 4.7 0 0 1 0-5.92" fill="white"/></g>',
+    letterboxd: '<circle cx="5" cy="12" r="4"/><circle cx="12" cy="12" r="4"/><circle cx="19" cy="12" r="4"/>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
     back: '<path d="m15 5-7 7 7 7"/>',
     forward: '<path d="m9 5 7 7-7 7"/>',
@@ -71,8 +71,7 @@
       '<path d="m12 1 2.4 7 7 2.4-7 2.4-2.4 7-2.4-7-7-2.4 7-2.4z" fill="currentColor" stroke="none"/><path d="m19 16 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" fill="currentColor" stroke="none"/>',
     film:
       '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18m10-18v18M3 8h4m-4 8h4m10-8h4m-4 8h4"/>',
-    tomato:
-      '<path fill="currentColor" stroke="none" d="M11.8 7c-3.6-2.8-9-.5-9 5.3 0 5.1 3.6 9.4 9.1 9.4 5.3 0 9.2-4.6 9.2-9.5 0-5.6-5.5-7.9-9.3-5.2Z"/><path fill="currentColor" stroke="none" d="M11.6 6C10.5 4.2 8.8 3 6.5 3.1L9 6.2 5.6 7.7l4.7.6 1.9 2.9 1.2-3 4.9.1-3.4-2.1 2.4-2.6-4 1.3 1.3-3-1.8-.3z"/>',
+    tomato: '<path d="M9 7C4 6 2 10 2 13c0 5 4 8 10 8s10-3 10-8c0-4-3-7-7-6M6 4l6 4 6-4m-6-2v6l4 2m-4-2-4 2"/>',
   };
   function icon(name) {
     return `<svg class="icon ${
@@ -140,16 +139,6 @@
     const included = (key) => accoladeLists.get(key).films.has(id);
     return state.matchAll ? state.accolades.every(included) : state.accolades.some(included);
   }
-  const providerMarks = {
-    Netflix: ["N", "#df2631"],
-    "Prime Video": ["prime", "#1479ab"],
-    "Disney+": ["D+", "#375bb7"],
-    Hulu: ["hulu", "#0b794d"],
-    "HBO Max": ["max", "#161619"],
-    "Apple TV": ["tv", "#343531"],
-    Peacock: ["P", "#262526"],
-    "Paramount+": ["P+", "#175db6"],
-  };
   const storeForService = {
     "Prime Video": "Amazon Video",
     "Apple TV": "Apple TV Store",
@@ -239,18 +228,16 @@
       m.poster.replace("{profile}", "s332").replace("{format}", "jpg")
     );
   }
-  function placeholder(title) {
-    return `<span class="missing-art">${icon("film")}<span>${esc(
-      title
-    )}</span></span>`;
+  function placeholder() {
+    return `<span class="missing-art" aria-hidden="true">${icon("film")}</span>`;
   }
   function posterTag(m, lazy = true) {
     const url = poster(m);
     return url
-      ? `<img class="poster-loading" src="${esc(url)}" alt="" data-poster-title="${esc(displayTitle(m))}" ${
+      ? `<img class="poster-loading" src="${esc(url)}" alt="" data-poster ${
           lazy ? 'loading="lazy"' : ""
         } decoding="async">`
-      : placeholder(displayTitle(m));
+      : placeholder();
   }
   document.addEventListener("load", (event) => {
     if (event.target instanceof HTMLImageElement) event.target.classList.remove("poster-loading");
@@ -260,9 +247,9 @@
     (event) => {
       if (
         event.target instanceof HTMLImageElement &&
-        event.target.hasAttribute("data-poster-title")
+        event.target.hasAttribute("data-poster")
       ) {
-        event.target.outerHTML = placeholder(event.target.dataset.posterTitle);
+        event.target.outerHTML = placeholder();
       }
     },
     true
@@ -303,18 +290,19 @@
     const title = esc(displayTitle(m));
     const saved = !!library.get(m.id)?.saved;
     return `<article class="movie-card" data-id="${id}">
+      <div class="card-art">${posterTag(m)}</div>
       <h2 class="card-heading" aria-labelledby="card-title-${id}">
         <button type="button" class="poster-open" data-action="detail" aria-haspopup="dialog"
-          aria-label="View ${title} details" aria-describedby="card-scores-${id}">
-          ${posterTag(m)}
-          <span class="card-overlay">
-            <span class="card-title" id="card-title-${id}" title="${title}">${title}</span>
-            <span class="card-scores" id="card-scores-${id}">${meterGroups.both.map((meter) => cardScore(m, meter)).join("")}</span>
-          </span>
+          aria-label="View ${title} details" aria-describedby="card-info-${id}">
+          <span class="card-title" id="card-title-${id}" title="${title}">${title}</span>
         </button>
       </h2>
       ${state.view === "discover" ? `<button type="button" class="card-watchlist" data-action="saved"
-        aria-label="Save ${title} to watchlist" aria-pressed="${saved}" title="${watchlistActionLabel(saved)}">${icon("bookmark")}</button>` : ""}
+        aria-label="Save ${title} to watchlist" aria-pressed="${saved}" title="${watchlistActionLabel(saved)}">${icon(saved ? "check" : "plus")}</button>` : ""}
+      <div class="card-info" id="card-info-${id}">
+        <span>${esc(m.year)}</span>
+        <span class="card-scores">${meterGroups.both.map((meter) => cardScore(m, meter)).join("")}</span>
+      </div>
     </article>`;
   }
   function switchView(view, params = new URLSearchParams()) {
@@ -421,7 +409,7 @@
       const seen = state.view === "seen";
       $("#empty").innerHTML = `${icon(seen ? "eye" : "bookmark")}
         <h2>${seen ? "Your viewing history starts here" : "Your watchlist is empty"}</h2>
-        <p>${seen ? "Mark movies as seen to keep track of what you’ve watched." : "Select the bookmark on a poster in Discover to save it here."}</p>
+        <p>${seen ? "Mark movies as seen to keep track of what you’ve watched." : "Select + beside a title in Discover to save it here."}</p>
         <button type="button" class="secondary-button" data-view="discover">Discover movies</button>`;
       return;
     }
@@ -505,7 +493,6 @@
     const full = discover && visible.length === catalog.movies.length;
     const { title, parts } = discover && !full ? discoverHeading() : { title: "", parts: [] };
     const year = discover && !title && singleYear();
-    $(".shelf-heading").classList.toggle("pick-heading", Boolean(year));
     const fallback = year ? `${year} releases` : viewNames[state.view];
     $("#section-title").textContent = full ? "Full catalog" : title || fallback;
 
@@ -628,6 +615,7 @@
       const bookmark = $(`#movies [data-id="${CSS.escape(id)}"] .card-watchlist`);
       if (bookmark) {
         bookmark.setAttribute("aria-pressed", String(row.saved));
+        bookmark.innerHTML = icon(row.saved ? "check" : "plus");
         bookmark.title = watchlistActionLabel(row.saved);
       }
       renderLibraryCounts();
@@ -695,10 +683,8 @@
     const subscriptions = services.map(([name, url]) => {
       const edition = m.editionInfo?.offers?.[name]?.stream;
       const label = [name, edition].filter(Boolean).join(" · ");
-      const [mark, color] = providerMarks[name] || [name[0], "#343531"];
       return `<a class="subscription-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
-        <span class="provider-mark" aria-hidden="true" style="background:${color}">${esc(mark)}</span>
-        <span>${esc(label)}</span><span class="offer-label">Subscription</span>${icon("arrow")}
+        ${icon("screen")}<span>${esc(label)}</span><span class="offer-label">Subscription</span>${icon("arrow")}
       </a>`;
     }).join("");
     const paid = rentalOptions(stores, m.editionInfo?.offers);
@@ -716,7 +702,7 @@
     saved.title = watchlistActionLabel(row.saved);
     saved.setAttribute("aria-label", saved.title);
     saved.innerHTML = row.saved ? icon("saved") + "In watchlist"
-      : icon("bookmark") + '<span><span class="save-prefix">Add to </span>watchlist</span>';
+      : icon("bookmark") + "Watchlist";
   }
   function movieAbout(m, title, directors, current, asOf) {
     const rt = /^\/m\/[a-zA-Z0-9_-]+$/.test(m.rtPath)
