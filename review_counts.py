@@ -285,6 +285,7 @@ def rejected_paths(movie):
     return score_exclusion(movie).get("rtPaths", ())
 
 
+@lru_cache(maxsize=1)
 def reviewed_films():
     return json.loads((DATA / "rt-matches.json").read_text(encoding="utf-8"))
 
@@ -295,12 +296,15 @@ def reviewed_matches(movies):
     result = {}
     for movie in movies:
         row = rows.get(movie["id"])
-        if not row or row["imdbId"] != movie.get("imdbId") or row["listingPath"] != movie.get("path"):
+        if not row or row["imdbId"] != movie.get("imdbId"):
+            continue
+        if row["listingPath"] != movie.get("path") and not (row.get("allowMissingPath") and not movie.get("path")):
             continue
         # Scores-only refreshes see the already-corrected metadata. Accept it
         # only on the same verified page; fresh listings still need the guards.
         saved_match = movie.get("rtPath") == row["rtPath"] and bool(movie.get("rtScorecard"))
-        guards = (("listingTitle", "title"), ("listingYear", "year"), ("listingMinutes", "minutes"))
+        guards = (("listingTitle", "title"), ("listingYear", "year"), ("listingMinutes", "minutes"),
+                  ("listingDirectors", "directors"))
         if any(key in row and movie.get(field) != row[key]
                and not (saved_match and field in row and movie[field] == row[field])
                for key, field in guards):
@@ -314,8 +318,9 @@ def reviewed_matches(movies):
 def has_reviewed_products(movie, row):
     urls = list(movie.get("services", {}).values())
     urls.extend(o["url"] for store in movie.get("stores", {}).values() for o in store.values())
-    required = {row["offerProduct"], *row.get("additionalOfferProducts", [])}
-    return required.issubset(offer_product(url) for url in urls)
+    products = {offer_product(url) for url in urls}
+    primary = {row["offerProduct"], *row.get("alternativeOfferProducts", [])}
+    return bool(products & primary) and products.issuperset(row.get("additionalOfferProducts", []))
 
 
 def offer_product(url):
@@ -651,6 +656,9 @@ def confirmed(movie, requested, record, imdb_path, identities, fix=None):
     if fix:
         return (path == fix["rtPath"] and record.get("year") == fix["rtYear"]
                 and ("rtTitle" not in fix or normalized(fix["rtTitle"]) == normalized(record.get("title") or ""))
+                and ("rtDirector" not in fix or normalized(fix["rtDirector"]) in
+                     {normalized(d) for d in [record.get("director"), *record.get("directors", [])] if d})
+                and ("amazonAsin" not in fix or fix["amazonAsin"] == record.get("retailerIds", {}).get("amazon.asin"))
                 and ("rtMinutes" not in fix or fix["rtMinutes"] == record.get("minutes")))
     if conflicting_id(movie, path, identities):
         return exact_edition_credits(movie, path, record) and matches_store(movie, record)
@@ -684,10 +692,40 @@ def verified_prior(movie, old, imdb_path, identities, fix=None):
                                            and matches_store(movie, card))))
 
 
+class ScorecardBudget:
+    """Share the overdue reserve across the two passes of one full refresh."""
+
+    def __init__(self, limit, reserve):
+        if not 0 <= reserve <= limit:
+            raise ValueError("The overdue reserve must fit within the scorecard limit.")
+        self.limit = limit
+        self.reserve = reserve
+        self.base_discovery = (limit - reserve) // 2
+        self.upkeep_limit = limit - self.base_discovery
+        self.upkeep = self.discovery = 0
+        self.timed_out = False
+
+    @property
+    def discovery_limit(self):
+        # Protect time for the normal discovery pass when upkeep ran slowly.
+        available = 0 if self.timed_out else min(self.reserve, self.upkeep_limit - self.upkeep)
+        return self.base_discovery + available
+
+    def summary(self):
+        extra = max(0, self.discovery - self.base_discovery)
+        stopped = " The 35-minute limit stopped reserve spending." if self.timed_out else ""
+        return (f"Discovery used {self.discovery:,} of {self.discovery_limit:,} requests, "
+                f"including {extra:,} from the unused overdue reserve. "
+                f"Total film-page attempts: {self.upkeep + self.discovery:,} of {self.limit:,}.{stopped}")
+
+
 def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_path=None, path_index=None,
-                      raise_on_pause=False, nominated_paths=None, hints=None, overdue_reserve=0):
+                      raise_on_pause=False, nominated_paths=None, hints=None, overdue_reserve=0, budget=None):
     if not 0 <= overdue_reserve <= limit or (overdue_reserve and hints is not None):
         raise ValueError("The overdue reserve must fit within the upkeep request limit.")
+    if budget:
+        remaining = budget.limit - budget.upkeep - budget.discovery
+        limit = min(limit, remaining)
     paths = film_paths(catalog.values(), identities)
     reviewed = reviewed_matches(catalog.values())
     if path_index is None:
@@ -826,11 +864,18 @@ def add_review_counts(catalog, identities, previous, limit=DEFAULT_LIMIT, cache_
             nonlocal attempted
             # Leave time for discovery and publication if the source slows down.
             deadline = time.monotonic() + 35 * 60
-            for path in queue:
+            for path in islice(queue, limit):
                 if attempted >= regular and time.monotonic() >= deadline:
+                    if budget:
+                        budget.timed_out = True
                     print("Skipping remaining overdue checks to leave time for discovery.", flush=True)
                     return
                 attempted += 1
+                if budget:
+                    if hints is None:
+                        budget.upkeep += 1
+                    else:
+                        budget.discovery += 1
                 yield path
 
         try:

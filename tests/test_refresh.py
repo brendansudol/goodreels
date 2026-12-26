@@ -131,6 +131,7 @@ class Scores(unittest.TestCase):
         today = datetime.now(timezone.utc).date()
         for age, elapsed, expected in [(7, 1, 1), (35, 1, 3), (35, 35 * 60, 1)]:
             with self.subTest(age=age, elapsed=elapsed), tempfile.TemporaryDirectory() as d:
+                budget = rt.ScorecardBudget(4, 2)
                 card = primary(checked=(today - timedelta(days=age)).isoformat())
                 movies = [film(f"tm{i}", f"tt{i}", rtPath=f"/m/test_{i}", year=today.year,
                                rtScorecard=dict(card)) for i in range(5)]
@@ -139,9 +140,38 @@ class Scores(unittest.TestCase):
                      patch.object(rt, "time") as clock:
                     clock.monotonic.side_effect = [0, elapsed, elapsed]
                     notice = rt.add_review_counts({m["id"]: dict(m) for m in movies}, ids, movies, 3,
-                                                  Path(d) / "pages", {}, overdue_reserve=2)
+                                                  Path(d) / "pages", {}, overdue_reserve=2, budget=budget)
                 self.assertEqual(fetch.call_count, expected)
                 self.assertIn(f"{expected - 1} of 2 extra", notice)
+                self.assertEqual(budget.discovery_limit, 3 if age == 7 else 1)
+                self.assertEqual(budget.timed_out, elapsed >= 35 * 60)
+
+    def test_only_unused_reserve_transfers_to_discovery(self):
+        for used, expected in ((0, 2250), (500, 2250), (750, 2250), (1000, 2000), (2250, 750)):
+            budget = rt.ScorecardBudget(3000, 1500)
+            budget.upkeep = used
+            self.assertEqual(budget.discovery_limit, expected)
+            self.assertLessEqual(used + expected, budget.limit)
+        self.assertEqual(rt.ScorecardBudget(501, 0).discovery_limit, 250)
+
+    def test_failed_page_attempts_consume_shared_budget_across_passes(self):
+        budget = rt.ScorecardBudget(10, 4)
+        old = (datetime.now(timezone.utc).date() - timedelta(days=100)).isoformat()
+        prior = [film(f"old{i}", f"tt{i}", rtPath=f"/m/old_{i}", rtScorecard=primary(checked=old))
+                 for i in range(5)]
+        discoveries = [film(f"new{i}", f"new{i}", rtPath=f"/m/new_{i}") for i in range(10)]
+        ids = {m["rtPath"]: m["imdbId"] for m in prior + discoveries}
+        with tempfile.TemporaryDirectory() as folder, patch.object(rt.time, "sleep"), \
+             patch.object(rt, "fetch_scorecard", side_effect=TimeoutError()) as fetch:
+            cache = Path(folder) / "pages"
+            rt.add_review_counts({m["id"]: dict(m) for m in prior}, ids, prior, budget.upkeep_limit,
+                                 cache, {}, overdue_reserve=budget.reserve, budget=budget)
+            self.assertEqual((budget.upkeep, budget.discovery_limit), (5, 5))
+            refresh.verify_discoveries({}, {m["id"]: m for m in discoveries}, {}, {}, ids, prior,
+                                       budget.discovery_limit, cache, {}, budget=budget)
+            self.assertEqual(fetch.call_count, 10)
+            self.assertEqual(budget.discovery, 5)
+            self.assertIn("including 2 from the unused overdue reserve", budget.summary())
 
     def test_scorecard_freshness_matches_critic_only_streaming_view(self):
         today = datetime(2026, 12, 28).date()
@@ -687,7 +717,8 @@ class Scores(unittest.TestCase):
             upkeep, discovery = checks.call_args_list[-2:]
             self.assertEqual(upkeep.args[3], 2250)
             self.assertEqual(upkeep.kwargs["overdue_reserve"], 1500)
-            self.assertEqual(discovery.args[3], 750)
+            self.assertIs(discovery.kwargs["budget"], upkeep.kwargs["budget"])
+            self.assertEqual(discovery.args[3], 2250)  # The mocked upkeep made no requests.
             self.assertEqual(json.loads((Path(directory) / "report.json").read_text())["departures"], [])
             scan.assert_called_once()
             rated.assert_called_once()

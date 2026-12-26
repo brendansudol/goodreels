@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from refresh_catalog import apple_prices, combine_reviewed_editions, movie
+from review_counts import reviewed_films, reviewed_matches
 
 
 WRONG_APPLE = ("https://tv.apple.com/us/movie/the-little-prince-the-planet-of-the-bubble-gob/"
@@ -30,8 +31,45 @@ def listing(*paid, subscriptions=(), listing_id="tm143992", imdb="tt1754656"):
 
 
 class OfferProductTests(unittest.TestCase):
+    def test_mixed_listings_use_only_verified_products_and_their_credits(self):
+        for key, apple, imdb, title, minutes, director in (
+                ("tm340927", "1620105584", "tt6278732", "Motu Patlu: King of Kings", 105, "Suhas Kadav"),
+                ("tm167707", "422812383", "tt1913052", "KJB: The Book That Changed the World", 94, "Norman Stone"),
+                ("tm91925", "1802324387", "tt0074896", "The Message", 178, "Moustapha Akkad")):
+            with self.subTest(key=key):
+                rule = reviewed_films()[key]
+                source = rule["sourceListing"]
+                url = f"https://tv.apple.com/us/movie/film?playableId=tvs.sbd.9001%3A{apple}"
+                node = listing(offer("amz", AMAZON), offer("itu", url), listing_id=key, imdb=source["imdbId"],
+                               subscriptions=[offer("nfx", "https://www.netflix.com/title/123")])
+                node["content"].update(title=source["title"], originalTitle=source["title"],
+                                       runtime=source["minutes"], fullPath=rule["listingPath"],
+                                       originalReleaseYear=rule["listingYear"], credits=[{"name": "Other director"}])
+                wrong = {"rtPath": "/m/other", "score": 98, "audience": 97}
+                self.assertIsNone(movie(node, wrong))
+                item = movie(node, wrong, allow_unrated=True)
+                self.assertEqual((item["imdbId"], item["title"], item["minutes"], item["directors"]),
+                                 (imdb, title, minutes, [director]))
+                self.assertNotIn("originalTitle", item)
+                self.assertIsNone(item["score"])
+                self.assertIsNone(item["audience"])
+                self.assertEqual(list(item["stores"]), ["Apple TV Store"])
+                self.assertFalse(item["services"])
+                self.assertIn(key, reviewed_matches([item]))
+                self.assertEqual(node["content"]["externalIds"]["imdbId"], source["imdbId"])
+                for change in ({"fullPath": "/us/movie/wrong"}, {"runtime": 47},
+                               {"externalIds": {"imdbId": "another"}}, {"title": "Other"}):
+                    changed = {**node, "content": {**node["content"], **change}}
+                    self.assertIsNone(movie(changed, allow_unrated=True))
+                node["paid"].pop()
+                self.assertIsNone(movie(node, allow_unrated=True))
+                if key == "tm91925":
+                    node["paid"].append(offer("vdu", "https://athome.fandango.com/content/browse/details/The-Message/4169483"))
+                    item = movie(node, allow_unrated=True)
+                    self.assertEqual(list(item["stores"]), ["Fandango at Home"])
+                    self.assertIn(key, reviewed_matches([item]))
+
     def test_narrated_gold_rush_offer_is_retained_without_counting_the_film_twice(self):
-        from review_counts import reviewed_films
         rule = reviewed_films()["tm407443"]
         url = "https://athome.fandango.com/content/browse/details/The-Gold-Rush/3576294"
         offer = {"rent": {"url": url, "price": 5.99}}

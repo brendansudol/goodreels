@@ -32,6 +32,27 @@ def card(**changes):
 
 
 class ScorecardProductTests(unittest.TestCase):
+    def test_kizumonogatari_part_three_checks_product_group_and_director(self):
+        rule = rt.reviewed_films()["tm292032"]
+        movie = film(id="tm292032", title="Kizumonogatari Part 3: Reiketsu", year=2017, minutes=83,
+                     imdbId="tt5084198", path="/us/movie/kizumonogatari-part-3-reiketsu",
+                     stores={"Amazon Video": {"rent": {"url": "https://watch.amazon.com/detail?gti=" + rule["offerProduct"]}}})
+        self.assertIn(movie["id"], rt.reviewed_matches([movie]))
+        record = card(title="Kizumonogatari III: Reiketsu-hen", year=2017, minutes=83,
+                      director="Tatsuya Oishi", retailerIds={"amazon.asin": "B0GHT3NYYV"})
+        self.assertTrue(rt.confirmed(movie, rule["rtPath"], record, None, {}, rule))
+        for changes in ({"director": "Other"}, {"minutes": 62}, {"retailerIds": {"amazon.asin": "B000000000"}}):
+            self.assertFalse(rt.confirmed(movie, rule["rtPath"], dict(record, **changes), None, {}, rule))
+
+    def test_blank_mind_leech_url_requires_the_reviewed_apple_product(self):
+        movie = film(id="tm1289670", path="", title="Mind Leech", imdbId="tt23986476", year=2023, minutes=60,
+                     stores={"Apple TV Store": {"rent": {"url": "https://tv.apple.com/us/movie/mind-leech/"
+                             "umc.cmc.1uvh0jjhbsc2rdpge0ko8wpo1?playableId=tvs.sbd.9001%3A1763450631"}}})
+        self.assertIn(movie["id"], rt.reviewed_matches([movie]))
+        self.assertIn(movie["id"], rt.reviewed_matches([dict(movie, path="/us/movie/mind-leech")]))
+        for changes in ({"stores": {}}, {"path": "/us/movie/another"}, {"imdbId": None}):
+            self.assertFalse(rt.reviewed_matches([dict(movie, **changes)]))
+
     def test_changed_imdb_id_revalidates_saved_card_without_fetching_or_borrowing_credits(self):
         prior = film(imdbId="correct-id", rtPath=PATH, rtScorecard=card())
         identities = {PATH: "correct-id"}

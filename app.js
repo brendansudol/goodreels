@@ -715,6 +715,9 @@
       ? "https://www.rottentomatoes.com" + m.rtPath
       : "https://www.rottentomatoes.com/search?search=" + encodeURIComponent(m.title);
     const checked = m.rtScorecard?.checked;
+    const listingsSource = m.path
+      ? `<a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>`
+      : "JustWatch";
     const description = (m.description || "").trim();
     // Prefer a complete opening sentence. Keep the original text available in full.
     const preview = description.length <= 160 ? description
@@ -728,7 +731,7 @@
         ${title !== m.title ? `<p>Also listed as ${esc(m.title)}</p>` : ""}
         ${m.genres?.length ? `<p>${esc(m.genres.join(" · "))}</p>` : ""}
         ${current && m.editionInfo?.note ? `<p>${esc(m.editionInfo.note)}</p>` : ""}
-        <p>U.S. listings via <a href="https://www.justwatch.com${esc(m.path)}" target="_blank" rel="noopener noreferrer">JustWatch</a>${asOf ? " · " + esc(date(asOf)) : ""}</p>
+        <p>U.S. listings via ${listingsSource}${asOf ? " · " + esc(date(asOf)) : ""}</p>
         <p><a href="${esc(rt)}" target="_blank" rel="noopener noreferrer">${m.rtPath ? "View scores on Rotten Tomatoes" : "Find on Rotten Tomatoes"}</a>${checked ? " · Checked " + esc(date(checked + "T12:00:00")) : ""}</p>
         ${m.yearSource === "Rotten Tomatoes" ? "<p>Release year from the matched Rotten Tomatoes scorecard.</p>" : ""}
       </div>

@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from audience_catalog import (MIN_SCORE, JustWatchPaused, has_qualifying_score, identities,
                               justwatch_session, rated_movies, read_json)
 from audit_store_products import lookup_products
-from review_counts import (DEFAULT_LIMIT, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
+from review_counts import (DEFAULT_LIMIT, ScorecardBudget, ScorecardsPaused, add_review_counts, applies_to_products, apply_edition_details,
                            apply_scorecard, confirmed, default_streaming_movie, film_paths, missing_qualifying_count, offer_product,
                            rejected_paths, reviewed_films, reviewed_matches, reviewed_rejection, verified_prior)
 from offer_inventory import (inventory_batches, reconciled_year_groups, year_range_counts,
@@ -170,7 +170,37 @@ def store_offers(offers, excluded_products=(), replacements=None):
     return result
 
 
+def corrected_listing(node, rule):
+    """Build a single edition from a mixed listing, using only reviewed U.S. products."""
+    content = node["content"]
+    source = rule["sourceListing"]
+    imdb = (content["externalIds"] or {}).get("imdbId")
+    if (content["fullPath"] != rule["listingPath"] or content["originalReleaseYear"] != rule["listingYear"]
+            or imdb not in (source["imdbId"], rule["imdbId"])
+            or content["title"] not in (source["title"], rule["listingTitle"])
+            or content["runtime"] not in (source["minutes"], rule["listingMinutes"])):
+        return None
+    products = {rule["offerProduct"], *rule.get("alternativeOfferProducts", [])}
+    paid = [o for o in node["paid"] if offer_product(o["standardWebURL"] or "") in products]
+    if not paid:
+        return None
+    # The original meter, credits and alternate title can belong to the other film.
+    content = {**content, "externalIds": {"imdbId": rule["imdbId"]},
+               "title": rule["listingTitle"], "originalTitle": rule["listingTitle"],
+               "runtime": rule["listingMinutes"], "ageCertification": rule["listingRating"],
+               "credits": [{"name": d} for d in rule["listingDirectors"]],
+               "scoring": {**content["scoring"], "tomatoMeter": None}}
+    return {**node, "content": content, "offers": [], "paid": paid}
+
+
 def movie(node, audience=None, *, allow_unrated=False):
+    rule = reviewed_films().get(node["id"])
+    if rule and "sourceListing" in rule:
+        node = corrected_listing(node, rule)
+        if not node:
+            return None
+        if audience and audience.get("rtPath") != rule["rtPath"]:
+            audience = None
     content = node["content"]
     imdb_id = (content["externalIds"] or {}).get("imdbId")
     rejection = reviewed_rejection(node["id"], imdb_id, content["fullPath"])
@@ -415,9 +445,10 @@ def verify_retention(groups, catalog, previous, id_map):
                          + ", ".join(losses[:12]))
 
 
-def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit, cache_path=None, path_index=None):
+def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit, cache_path=None, path_index=None,
+                       budget=None):
     notice = add_review_counts(candidates, id_map, previous, limit, cache_path=cache_path, path_index=path_index,
-                               nominated_paths=paths, hints=hints)
+                               nominated_paths=paths, hints=hints, budget=budget)
     added = 0
     for item in candidates.values():
         card = item.get("rtScorecard")
@@ -427,7 +458,7 @@ def verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limi
     print(f"{notice} Added {added:,} scorecard-confirmed movies from the offer census.", flush=True)
 
 
-def discover_offered(groups, catalog, id_map, previous, limit, year=None, audit=None):
+def discover_offered(groups, catalog, id_map, previous, limit, year=None, audit=None, budget=None):
     current = datetime.now(timezone.utc)
     undated_ids = set()
     dated_details = set()
@@ -447,7 +478,7 @@ def discover_offered(groups, catalog, id_map, previous, limit, year=None, audit=
         observed_groups(), search, catalog, previous, id_map, movie, reviewed_matches,
         year or 1870, year or current.year + 1, ROOT / "data" / ".rt-title-search.sqlite3", audit=audit)
     print(f"Rotten Tomatoes title searches: {search.cached_titles:,} cached, {search.queried_titles:,} requested.", flush=True)
-    verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit)
+    verify_discoveries(catalog, candidates, paths, hints, id_map, previous, limit, budget=budget)
     if audit:
         audit.candidates, audit.paths = candidates, paths
     for i, path in paths.items():
@@ -538,10 +569,19 @@ def add_audience(catalog, ratings, previous=None, groups=(), id_map=None):
     known_ids = {m["imdbId"]: m["id"] for m in previous if m.get("imdbId") in remaining}
     wanted = set(known_ids.values()) | set(saved)
     scanned, by_imdb = {}, {}
+
+    def listing_imdb(node):
+        rule = reviewed_films().get(node["id"])
+        if rule and "sourceListing" in rule:
+            node = corrected_listing(node, rule)
+            if not node:
+                return None
+        return (node["content"]["externalIds"] or {}).get("imdbId")
+
     for nodes in groups:
         for node in nodes:
             key = node["id"]
-            imdb = (node["content"]["externalIds"] or {}).get("imdbId")
+            imdb = listing_imdb(node)
             if key in wanted or imdb in remaining:
                 scanned[key] = node
             if imdb in remaining:
@@ -560,7 +600,7 @@ def add_audience(catalog, ratings, previous=None, groups=(), id_map=None):
     listings = set(known_ids.values()) | set(saved)
 
     def include(node):
-        imdb = (node["content"]["externalIds"] or {}).get("imdbId")
+        imdb = listing_imdb(node)
         record = remaining.get(imdb)
         old = saved.get(node["id"], {})
         if not record and old and node["content"]["fullPath"] == old.get("path"):
@@ -689,7 +729,6 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
             overdue_reserve=0):
     if not 0 <= overdue_reserve <= scorecard_limit or (overdue_reserve and (scores_only or prepare_only)):
         raise ValueError("The overdue reserve requires a full refresh and must fit within the scorecard limit.")
-    discovery_limit = 0 if scores_only else (scorecard_limit - overdue_reserve) // 2
     catalog = {}
     snapshot = previous_snapshot()
     previous = snapshot.get("movies", [])
@@ -713,15 +752,17 @@ def refresh(scores_only, scorecard_limit, discovery_year=None, prepare_only=Fals
             catalog, editions, offers_updated = matched["catalog"], matched["editions"], matched["checked"]
             archives = load_archives()
             apply_archives(catalog, previous, *archives)
+            budget = ScorecardBudget(scorecard_limit, overdue_reserve)
             try:
-                notice = add_review_counts(catalog, id_map, previous, scorecard_limit - discovery_limit,
-                                           raise_on_pause=True, overdue_reserve=overdue_reserve)
+                notice = add_review_counts(catalog, id_map, previous, budget.upkeep_limit,
+                                           raise_on_pause=True, overdue_reserve=overdue_reserve, budget=budget)
             except ScorecardsPaused as error:
                 raise ValueError(f"{error} The previous snapshot stays live.") from error
             if audit_output and discovery_year is None:
                 audit = CatalogAudit(previous, ROOT / "data" / ".rt-scorecards.sqlite3")
             result = discover_offered(verified_groups(checkpoint), catalog, id_map, previous,
-                                      discovery_limit, discovery_year, audit)
+                                      budget.discovery_limit, discovery_year, audit, budget)
+            notice += " " + budget.summary()
             try:
                 verify_retention(verified_groups(checkpoint), catalog, previous, id_map)
             except ValueError:
@@ -780,7 +821,7 @@ if __name__ == "__main__":
     parser.add_argument("--scorecard-limit", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help="Maximum film-page requests this pass (default %(default)s).")
     parser.add_argument("--overdue-reserve", type=int, default=0, metavar="N",
-                        help="Within the limit, reserve up to N requests for overdue verified pages only.")
+                        help="Give overdue verified pages first use of N requests, then share unused slots with discovery.")
     parser.add_argument("--discovery-year", type=int, metavar="YYYY",
                         help="Check this original release year for additional offered movies regardless of JustWatch score.")
     args = parser.parse_args()
