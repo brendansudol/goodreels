@@ -215,29 +215,65 @@ def unique_identities(rows):
 def browse_page(path, cursor=None):
     def fetch(after):
         query = "?" + urlencode({"after": after}) if after else ""
-        return read_json(RT + path + query)
+        try:
+            return read_json(RT + path + query)
+        except HTTPError as error:
+            if error.code != 404 or not cursor:
+                raise
+            error.close()
+        except InvalidSourceResponse:
+            if not cursor:
+                raise
 
-    try:
-        return fetch(cursor)
-    except HTTPError as error:
-        if error.code != 404 or not cursor:
-            raise
-    except InvalidSourceResponse:
-        if not cursor:
-            raise
-    # The public grid occasionally returns an unreadable page or 404 for one offset while the
-    # immediately adjacent windows work. Overlap them to recover every row.
+    page = fetch(cursor)
+    if page is not None:
+        return page
+
+    # Several consecutive offsets can return 404 or maintenance HTML. Find
+    # overlapping windows on either side without skipping any ranked films.
     offset = int(base64.b64decode(cursor, validate=True))
+    failure = f"Cannot recover Rotten Tomatoes {path} after offset {offset}"
+
     def shifted(delta):
         return base64.b64encode(str(offset + delta).encode()).decode()
-    left, right = fetch(shifted(-1)), fetch(shifted(1))
-    rows = left["grid"]["list"][1:]
-    tail = right["grid"]["list"][max(len(rows) - 1, 0):len(rows)]
-    left["grid"]["list"] = rows + tail
-    left["pageInfo"]["startCursor"] = shifted(1)
-    if tail:
-        left["pageInfo"]["endCursor"] = shifted(len(rows) + 1)
-        left["pageInfo"]["hasNextPage"] = bool(right["pageInfo"]["hasNextPage"] or len(right["grid"]["list"]) > len(rows))
+
+    def neighbor(direction, limit):
+        # The grid normally returns 30 films. Bound probes even during an outage.
+        for distance in (1, 2, 3, 6, 12):
+            if distance > limit:
+                break
+            delta = direction * distance
+            page = fetch(shifted(delta))
+            if page is None:
+                continue
+            info = page["pageInfo"]
+            start = shifted(delta + 1)
+            end = shifted(delta + len(page["grid"]["list"]))
+            if info.get("startCursor", start) != start or info.get("endCursor", end) != end:
+                raise InvalidSourceResponse(f"{failure}: unexpected window bounds.")
+            return distance, page
+        raise InvalidSourceResponse(f"{failure}: missing overlapping pages.")
+
+    def identity(row):
+        # Scores and poster metadata can vary between cached responses.
+        return (row.get("mediaUrl") or row) if isinstance(row, dict) else row
+
+    skip, left = neighbor(-1, offset)
+    rows = left["grid"]["list"][skip:]
+    if not rows:
+        raise InvalidSourceResponse(f"{failure}: no new rows.")
+    info = left["pageInfo"]
+    if info["hasNextPage"]:
+        start, right = neighbor(1, len(rows) - 1)
+        other = right["grid"]["list"]
+        overlap = len(rows) - start
+        if len(other) <= overlap or any(identity(a) != identity(b) for a, b in zip(rows[start:], other)):
+            raise InvalidSourceResponse(f"{failure}: overlapping films disagree.")
+        rows.extend(other[overlap:overlap + skip])
+        info["hasNextPage"] = right["pageInfo"]["hasNextPage"] or len(other) > overlap + skip
+    left["grid"]["list"] = rows
+    info.update(startCursor=shifted(1), endCursor=shifted(len(rows)))
+    print(f"Recovered {len(rows)} Rotten Tomatoes films for {path} after offset {offset}.", flush=True)
     return left
 
 

@@ -701,10 +701,22 @@ def prepare_offers(checkpoint, id_map, previous):
         print(f"Resuming verified U.S. offers from {matched['checked']}.", flush=True)
         return matched
     editions = {}
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        audience = pool.submit(rated_movies, id_map)
+    ratings = load_stage(checkpoint, "ratings")
+    if ratings and all(id_map.get(row["rtPath"]) == imdb for imdb, row in ratings.items()):
+        print(f"Reusing {len(ratings):,} Rotten Tomatoes matches from this scan.", flush=True)
         catalog = stage_offers(checkpoint, editions)
-        add_audience(catalog, audience.result(), previous, verified_groups(checkpoint), id_map)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            audience = pool.submit(rated_movies, id_map)
+            try:
+                catalog = stage_offers(checkpoint, editions)
+            finally:
+                # Keep a completed ratings scan even when JustWatch pauses. Only
+                # the main thread writes SQLite, and a pause must still propagate.
+                if audience.exception() is None:
+                    save_stage(checkpoint, "ratings", audience.result())
+            ratings = audience.result()
+    add_audience(catalog, ratings, previous, verified_groups(checkpoint), id_map)
     matched = {"catalog": catalog, "editions": editions, "checked": datetime.now(timezone.utc).isoformat()}
     save_stage(checkpoint, "matched", matched)
     return matched

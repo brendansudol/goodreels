@@ -1,3 +1,4 @@
+import base64
 import copy
 import io
 import json
@@ -9,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -225,6 +227,60 @@ class Scores(unittest.TestCase):
             result = audience.browse_page("sort:critic_highest", "MTA=")
             self.assertEqual(result["grid"]["list"], [10, 11, 12, 13])
             self.assertEqual(result["pageInfo"]["endCursor"], "MTQ=")
+
+    def test_rt_recovers_consecutive_bad_offsets_without_gaps_or_duplicates(self):
+        path = "ratings:nr,ur~sort:audience_highest"
+        attempts = []
+
+        def cursor(n):
+            return base64.b64encode(str(n).encode()).decode()
+
+        def fetch(url):
+            after = int(base64.b64decode(parse_qs(urlsplit(url).query)["after"][0]))
+            attempts.append(after)
+            if after in (4048, 4050):
+                raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+            if after in (4047, 4049):
+                raise audience.InvalidSourceResponse("Maintenance")
+            rows = [{"mediaUrl": f"/m/{i}", "title": str(i), "posterUri": str(after)}
+                    for i in range(after + 1, after + 31)]
+            return {"grid": {"list": rows}, "pageInfo": {"hasNextPage": True,
+                    "startCursor": cursor(after + 1), "endCursor": cursor(after + 30)}}
+
+        with patch.object(audience, "read_json", side_effect=fetch):
+            page = audience.browse_page(path, cursor(4049))
+        self.assertEqual(attempts, [4049, 4048, 4047, 4046, 4050, 4051])
+        self.assertEqual([r["title"] for r in page["grid"]["list"]], list(map(str, range(4050, 4080))))
+        self.assertEqual(page["pageInfo"], {"hasNextPage": True,
+                                          "startCursor": cursor(4050), "endCursor": cursor(4079)})
+
+    def test_rt_recovery_honors_a_short_last_page(self):
+        last = {"grid": {"list": [9, 10, 11]}, "pageInfo": {"hasNextPage": False}}
+        with patch.object(audience, "read_json", side_effect=[audience.InvalidSourceResponse(), last]):
+            result = audience.browse_page("sort:critic_highest", "MTA=")
+        self.assertEqual(result["grid"]["list"], [10, 11])
+        self.assertEqual(result["pageInfo"]["endCursor"], "MTI=")
+        self.assertFalse(result["pageInfo"]["hasNextPage"])
+
+    def test_rt_recovery_refuses_disagreement_or_a_persistent_outage(self):
+        left = {"grid": {"list": [9, 10, 11, 12]}, "pageInfo": {"hasNextPage": True}}
+        right = {"grid": {"list": [11, 99, 13, 14]}, "pageInfo": {"hasNextPage": True}}
+        with patch.object(audience, "read_json", side_effect=[audience.InvalidSourceResponse(), left, right]):
+            with self.assertRaisesRegex(audience.InvalidSourceResponse, "disagree"):
+                audience.browse_page("sort:critic_highest", "MTA=")
+        with patch.object(audience, "read_json", side_effect=audience.InvalidSourceResponse()) as get:
+            with self.assertRaisesRegex(audience.InvalidSourceResponse, "offset 4049"):
+                audience.browse_page("sort:critic_highest", "NDA0OQ==")
+            self.assertLessEqual(get.call_count, 6)
+
+    def test_rt_recovery_does_not_hide_first_page_or_other_http_errors(self):
+        for code, cursor in [(404, None), (403, "MTA="), (429, "MTA=")]:
+            error = HTTPError("url", code, "Unavailable", {}, io.BytesIO())
+            with self.subTest(code=code), error, patch.object(audience, "read_json", side_effect=error) as get:
+                with self.assertRaises(HTTPError) as caught:
+                    audience.browse_page("sort:critic_highest", cursor)
+                self.assertIs(caught.exception, error)
+                get.assert_called_once()
 
     def test_unchecked_movies_with_two_qualifying_scores_get_checked_first(self):
         palm = film(score=80, audience=80, rtPath="/m/palm", popularity=1)
@@ -686,6 +742,37 @@ class Scores(unittest.TestCase):
             result = {}
             refresh.add_audience(result, {}, [prior], [[saved]])
             self.assertFalse(result)
+
+    def test_justwatch_pause_keeps_completed_rt_ratings_for_next_runner(self):
+        ids = {"/m/example": "tt1"}
+        ratings = {"tt1": {"rtPath": "/m/example", "title": "Example", "audience": 91}}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(refresh, "rated_movies", return_value=ratings) as rated, \
+             patch.object(refresh, "stage_offers", side_effect=[
+                 refresh.JustWatchPaused(), {"tm1": film(audience=None)}]), \
+             patch.object(refresh, "verified_groups", return_value=[]):
+            path = Path(directory) / "offers.sqlite3"
+            with refresh.offer_checkpoint(path, "same") as db:
+                with self.assertRaises(refresh.JustWatchPaused):
+                    refresh.prepare_offers(db, ids, [])
+                self.assertIsNone(refresh.load_stage(db, "matched"))
+            with refresh.offer_checkpoint(path, "same") as db:
+                matched = refresh.prepare_offers(db, ids, [])
+                self.assertEqual(matched["catalog"]["tm1"]["audience"], 91)
+            rated.assert_called_once_with(ids)
+
+    def test_failed_rt_scan_is_not_saved_and_changed_movie_ids_force_a_new_scan(self):
+        ids = {"/m/example": "tt2"}
+        with refresh.offer_checkpoint("", "same") as db, patch.object(refresh, "stage_offers", return_value={}), \
+             patch.object(refresh, "rated_movies", side_effect=audience.InvalidSourceResponse()) as rated:
+            with self.assertRaises(audience.InvalidSourceResponse):
+                refresh.prepare_offers(db, ids, [])
+            self.assertIsNone(refresh.load_stage(db, "ratings"))
+            refresh.save_stage(db, "ratings", {"tt1": {"rtPath": "/m/example", "audience": 91}})
+            with self.assertRaises(audience.InvalidSourceResponse):
+                refresh.prepare_offers(db, ids, [])
+            self.assertEqual(rated.call_count, 2)
+            self.assertIsNone(refresh.load_stage(db, "matched"))
 
     def test_score_failure_resumes_verified_offers_and_never_publishes_partial_data(self):
         row = listing("tm1", "tt1")
